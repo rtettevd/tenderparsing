@@ -1,6 +1,6 @@
 {
-  "name": "",
-  "description": "",
+  "name": "ТендерСкан — поиск тендеров",
+  "description": "Локальный мониторинг закупок с сохранением данных в JSON-файл.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
