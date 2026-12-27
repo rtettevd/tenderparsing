@@ -199,9 +199,14 @@ assert.equal(gpRows[0].source, "ЕИС");
 assert.equal(gpRows[0].status, "Подача заявок");
 assert.equal(stageTone(gpRows[0].status), "open");
 
-// 7. Error classifier
+// 7. Error classifier + bundled Russian CA verification
+import { russianCALoaded } from "../src/collect.ts";
+assert.equal(russianCALoaded, true, "Bundled Russian Минцифры CA bundle should load");
 assert.match(classifyError(new Error("Request timed out")), /Тайм-аут/);
-assert.match(classifyError(new Error("UNABLE_TO_VERIFY_LEAF_SIGNATURE")), /Минцифры/);
+assert.match(
+  classifyError(new Error("UNABLE_TO_VERIFY_LEAF_SIGNATURE")),
+  /UNABLE_TO_VERIFY_LEAF_SIGNATURE/,
+);
 assert.match(classifyError(new Error("HTTP 429")), /429/);
 
 console.log("ALL PARSER TESTS PASSED (6 sources + error diagnostics)");

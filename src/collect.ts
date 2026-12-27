@@ -1,8 +1,44 @@
 import { chromium } from "playwright-core";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import tls from "node:tls";
 import { parse, date } from "./parse.ts";
 import { defaults, sites, split, match, key } from "./model.ts";
 import type { Settings, Item, Log } from "./model.ts";
+
+// Register bundled official Russian Trusted Root & Sub CA (Минцифры) in Node TLS
+function loadBundledRussianCA(): boolean {
+  try {
+    const bundlePath = path.join(
+      process.cwd(),
+      "certs",
+      "russian_trusted_bundle.pem",
+    );
+    if (!existsSync(bundlePath)) return false;
+    const pem = readFileSync(bundlePath, "utf8");
+    const certs = pem.match(
+      /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g,
+    );
+    if (!certs?.length) return false;
+    const tlsApi = tls as typeof tls & {
+      getCACertificates?: (type: "default" | "system" | "bundled" | "extra") => string[];
+      setDefaultCACertificates?: (certs: string[]) => void;
+    };
+    if (
+      typeof tlsApi.getCACertificates === "function" &&
+      typeof tlsApi.setDefaultCACertificates === "function"
+    ) {
+      const current = tlsApi.getCACertificates("default");
+      tlsApi.setDefaultCACertificates([...new Set([...current, ...certs])]);
+      return true;
+    }
+  } catch {
+    // Fallback to NODE_EXTRA_CA_CERTS / --use-system-ca if running on older Node
+  }
+  return false;
+}
+
+export const russianCALoaded = loadBundledRussianCA();
 
 const USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -20,7 +56,8 @@ export function classifyError(err: unknown): string {
     return "Тайм-аут соединения (проверьте доступность сайта из вашей сети)";
   }
   if (/CERT_|UNABLE_TO_VERIFY|SELF_SIGNED|SSL|TLS/i.test(msg)) {
-    return "Ошибка сертификата SSL (установите сертификаты Минцифры или Яндекс Браузер)";
+    const code = msg.match(/(?:UNABLE_TO_VERIFY_LEAF_SIGNATURE|CERT_[A-Z_]+|ERR_CERT_[A-Z_]+)/i)?.[0];
+    return `Ошибка сертификата SSL${code ? ` (${code})` : ""} · проверьте certs/russian_trusted_bundle.pem`;
   }
   if (/Executable doesn't exist|Executable|browserType\.launch/i.test(msg)) {
     return "Браузер не установлен (запустите install.cmd или задайте YANDEX_BROWSER)";
