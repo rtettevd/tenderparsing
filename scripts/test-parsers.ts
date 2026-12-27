@@ -201,6 +201,7 @@ assert.equal(stageTone(gpRows[0].status), "open");
 
 // 7. Error classifier + bundled Russian CA verification
 import { russianCALoaded } from "../src/collect.ts";
+import { inferRegion, matchRegion, regionNameFromCode } from "../src/regions.ts";
 assert.equal(russianCALoaded, true, "Bundled Russian Минцифры CA bundle should load");
 assert.match(classifyError(new Error("Request timed out")), /Тайм-аут/);
 assert.match(
@@ -209,4 +210,46 @@ assert.match(
 );
 assert.match(classifyError(new Error("HTTP 429")), /429/);
 
-console.log("ALL PARSER TESTS PASSED (6 sources + error diagnostics)");
+// 8. Region inference & decoding (EIS without .registry-entry__region + GosPlan code 72)
+const eisNoRegionHtml = `
+<div class="search-registry-entry-block">
+  <div class="registry-entry__header-top__title">44-ФЗ Электронный аукцион</div>
+  <div class="registry-entry__header-mid__number">
+    <a href="/epz/order/notice/ea20/view/common-info.html?regNumber=0167200003426000999">№ 0167200003426000999</a>
+  </div>
+  <div class="registry-entry__header-mid__title">Подача заявок</div>
+  <div class="registry-entry__body-value">Выполнение кадастровых работ по объектам недвижимости</div>
+  <div class="registry-entry__body-href"><a>АДМИНИСТРАЦИЯ ГОРОДА ТЮМЕНИ</a></div>
+  <div class="price-block__value">410 000 ₽</div>
+</div>
+`;
+const eisNoRegRows = parse(
+  eisNoRegionHtml,
+  "ЕИС",
+  "https://zakupki.gov.ru/epz/order/extendedsearch/results.html",
+);
+assert.equal(eisNoRegRows.length, 1);
+assert.equal(eisNoRegRows[0].region, "Тюменская область");
+assert.equal(regionNameFromCode("72"), "Тюменская область");
+assert.equal(inferRegion("Работы в г. Тобольск"), "Тюменская область");
+assert.equal(matchRegion("г. Тюмень", "Тюменская область"), true);
+assert.equal(matchRegion("Тобольск", "Тюменская область"), true);
+assert.equal(matchRegion("72", "Тюменская область"), true);
+assert.equal(matchRegion("Иркутская область", "Тюменская область"), false);
+
+const gpTyumen = fromGosplan(
+  JSON.stringify([
+    {
+      purchase_number: "0167200003426000555",
+      object_info: "Кадастровые работы",
+      max_price: 200000,
+      region: "72",
+      stage: 1,
+    },
+  ]),
+  "ЕИС",
+  "44-ФЗ",
+);
+assert.equal(gpTyumen[0].region, "Тюменская область");
+
+console.log("ALL PARSER TESTS PASSED (6 sources + error diagnostics + regions)");

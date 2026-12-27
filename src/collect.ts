@@ -5,6 +5,13 @@ import tls from "node:tls";
 import { parse, date } from "./parse.ts";
 import { defaults, sites, split, match, key } from "./model.ts";
 import type { Settings, Item, Log } from "./model.ts";
+import {
+  inferRegion,
+  matchRegion,
+  regionCode,
+  regionNameFromCode,
+  regionSearchHint,
+} from "./regions.ts";
 
 // Register bundled official Russian Trusted Root & Sub CA (Минцифры) in Node TLS
 function loadBundledRussianCA(): boolean {
@@ -215,13 +222,16 @@ export function fromGosplan(
         GOSPLAN_STAGES[stageKey] ||
         "";
       const regNum = String(x.purchase_number);
+      const title = String(x.object_info);
+      const decodedRegion =
+        regionNameFromCode(String(x.region || "")) || inferRegion(title);
       return {
         source: sourceName,
         id: regNum,
-        title: String(x.object_info),
+        title,
         price: Number(x.max_price) || 0,
         law: lawLabel,
-        region: String(x.region || ""),
+        region: decodedRegion,
         date: String(x.publish_date || "").slice(0, 10),
         end: String(x.collecting_finished_at || "").slice(0, 10),
         url:
@@ -238,11 +248,13 @@ async function fetchGosplan(
   page: number,
   sourceName: string,
   law: "44-ФЗ" | "223-ФЗ" = "44-ФЗ",
+  regCode = "",
 ): Promise<Item[]> {
   const api = process.env.GOSPLAN_API_KEY;
   const endpoint = law === "223-ФЗ" ? "fz223" : "fz44";
   const q = encodeURIComponent(term);
-  const url = `https://${api ? "v2" : "v2test"}.gosplan.info/${endpoint}/purchases?stage=1&limit=50&skip=${(page - 1) * 50}&object_info=${q}`;
+  const regParam = regCode ? `&region=${encodeURIComponent(regCode)}` : "";
+  const url = `https://${api ? "v2" : "v2test"}.gosplan.info/${endpoint}/purchases?stage=1&limit=50&skip=${(page - 1) * 50}&object_info=${q}${regParam}`;
   const headers: Record<string, string> = api ? { apikey: api } : {};
   try {
     const body = await get(url, headers);
@@ -283,7 +295,16 @@ export async function collect(
   const base = "https://" + sites[source];
   const work: string[] = [];
 
-  if (source === "РосТендер" && !explicit && !s.categories.length) {
+  const singleRegion = s.regions.length === 1 ? s.regions[0] : "";
+  const singleRegionCode = singleRegion ? regionCode(singleRegion) : "";
+  const singleRegionHint = singleRegion ? regionSearchHint(singleRegion) : "";
+
+  if (
+    source === "РосТендер" &&
+    !explicit &&
+    !s.categories.length &&
+    !singleRegion
+  ) {
     work.push(
       "category/tendery-na-kadastrovye-raboty",
       "category/tendery-na-geodezicheskie-raboty",
@@ -315,18 +336,33 @@ export async function collect(
           if (done > 0 && !process.env.GOSPLAN_API_KEY) {
             await new Promise((r) => setTimeout(r, 1500));
           }
-          rows = await fetchGosplan(term, page, source, "44-ФЗ");
+          rows = await fetchGosplan(
+            term,
+            page,
+            source,
+            "44-ФЗ",
+            singleRegionCode,
+          );
         } else {
+          const eisTerm =
+            singleRegionHint &&
+            !term.toLowerCase().includes(singleRegionHint.toLowerCase().slice(0, 5))
+              ? `${term} ${singleRegionHint}`
+              : term;
+          const rtExtQuery =
+            singleRegionHint &&
+            !term.toLowerCase().includes(singleRegionHint.toLowerCase().slice(0, 5))
+              ? `${term} ${singleRegionHint}`
+              : term;
           const url =
             source === "РосТендер"
               ? base +
                 "/" +
                 (term.startsWith("category/")
-                  ? term + "?"
-                  : `extsearch?keywords=${q}&`) +
-                (page > 1 ? "page=" + page : "")
+                  ? `${term}${page > 1 ? "?page=" + page : ""}`
+                  : `extsearch?keywords=${encodeURIComponent(rtExtQuery)}${page > 1 ? "&page=" + page : ""}`)
               : source === "ЕИС"
-                ? `${base}?searchString=${q}&pageNumber=${page}&recordsPerPage=_50&af=on`
+                ? `${base}?searchString=${encodeURIComponent(eisTerm)}&pageNumber=${page}&recordsPerPage=_50&af=on`
                 : source === "B2B-Center"
                   ? `${base}?f_keyword=${q}&from=${(page - 1) * 20}`
                   : base;
@@ -359,7 +395,13 @@ export async function collect(
               s.eisFallbackGosplan !== false
             ) {
               try {
-                rows = await fetchGosplan(term, page, "ЕИС", "44-ФЗ");
+                rows = await fetchGosplan(
+                  term,
+                  page,
+                  "ЕИС",
+                  "44-ФЗ",
+                  singleRegionCode,
+                );
                 if (rows.length) {
                   usedFallback = true;
                   primaryError = null;
@@ -396,7 +438,10 @@ export async function collect(
           if (
             s.regions.length &&
             !s.regions.some((a) =>
-              x.region.toLowerCase().includes(a.toLowerCase()),
+              matchRegion(
+                `${regionNameFromCode(x.region)} ${x.region} ${x.title}`,
+                a,
+              ),
             )
           )
             continue;

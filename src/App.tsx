@@ -51,7 +51,12 @@ import {
   type WorkStatus,
   type PlatformCategory,
 } from "./model";
-import { regions } from "./regions";
+import {
+  regions,
+  inferRegion,
+  matchRegion,
+  regionNameFromCode,
+} from "./regions";
 import snapshot from "./snapshot.json";
 const nav = [
   "Поиск тендеров",
@@ -319,7 +324,10 @@ export default function Home() {
               )) &&
             (!reg.length ||
               reg.some((a) =>
-                x.region.toLowerCase().includes(a.toLowerCase()),
+                matchRegion(
+                  `${regionNameFromCode(x.region)} ${x.region} ${x.title}`,
+                  a,
+                ),
               )) &&
             (!cat.length || cats(cfg, x).some((c) => cat.includes(c))) &&
             (!src.length || src.includes(x.source)) &&
@@ -529,7 +537,11 @@ export default function Home() {
         <div className="metadata">
           <span>
             <MapPin />
-            {x.region.replace(/ город$/, "") || "Регион не указан"}
+            {(
+              regionNameFromCode(x.region) ||
+              inferRegion(x.title) ||
+              "Регион не указан"
+            ).replace(/ город$/, "")}
           </span>
           <span>
             <Building2 />
@@ -1237,7 +1249,9 @@ export default function Home() {
                 <h3>{detail.title}</h3>
                 <h2 className="tnum">{money(detail)}</h2>
                 <p className="tnum">
-                  {detail.region || "Регион не указан"}
+                  {regionNameFromCode(detail.region) ||
+                    inferRegion(detail.title) ||
+                    "Регион не указан"}
                   {detail.law ? " · " + detail.law : ""}
                   <br />
                   Статус площадки:{" "}

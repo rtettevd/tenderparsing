@@ -1,5 +1,6 @@
 import { load } from "cheerio";
 import type { Item } from "./model.ts";
+import { inferRegion, regionNameFromCode } from "./regions.ts";
 
 const clean = (s: string) => s.replace(/\s+/g, " ").trim();
 
@@ -201,9 +202,26 @@ export function parse(html: string, source: string, url: string): Item[] {
           " " +
           clean(r.text())
         ).match(/(223|44)-ФЗ/)?.[0] || "";
-      region =
+      const customerText =
+        text(".registry-entry__body-href a") ||
+        text(".registry-entry__body-href") ||
+        "";
+      const explicitRegion =
         text(".registry-entry__region") ||
+        text("[class*='region']") ||
         text(".registry-entry__body-href + .registry-entry__body-title");
+      const decodedExplicit =
+        /^\d{1,2}$/.test(explicitRegion)
+          ? regionNameFromCode(explicitRegion)
+          : "";
+      region =
+        decodedExplicit ||
+        inferRegion(explicitRegion) ||
+        inferRegion(customerText) ||
+        inferRegion(`${title} ${clean(r.text())}`) ||
+        (REGION_RE.test(explicitRegion) && explicitRegion.length < 80
+          ? explicitRegion
+          : "");
     } else if (source === "Портал поставщиков") {
       href = r.attr("href") || "";
       id = href.match(/auction\/(\d+)/)?.[1] || "";
