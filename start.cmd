@@ -2,7 +2,7 @@
 cd /d "%~dp0"
 set NODE_ENV=production
 set NODE_USE_SYSTEM_CA=1
-start "TenderScan local" /min cmd /c "node server.ts"
+start "TenderScan local" /min cmd /c "node --use-system-ca server.ts"
 timeout /t 4 /nobreak >nul
 start "" http://127.0.0.1:3000
 echo Schedule running. Keep this window and TenderScan local open.

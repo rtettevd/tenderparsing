@@ -45,6 +45,76 @@ export function parse(html: string, source: string, url: string): Item[] {
     "Сбербанк-АСТ": "tr",
   };
 
+  if (source === "Сбербанк-АСТ") {
+    const cards = $(
+      ".purch-reestr-tbl-div, .element-in-one-string, div[class*='purch-reestr-tbl-div']",
+    );
+    cards.each((_, el) => {
+      const r = $(el);
+      const text = (q: string) => clean(r.find(q).first().text());
+      const link = (q: string) => r.find(q).first().attr("href") || "";
+      const fullText = clean(r.text());
+      if (fullText.length < 20) return;
+
+      const href =
+        link(".es-el-name a") ||
+        link(
+          'a[href*="purchase" i], a[href*="auction" i], a[href*="trade" i], a[href*="card" i], a[href*="notice" i]',
+        ) ||
+        link('a[href]:not([href^="#"]):not([href^="javascript:"])');
+
+      const codeText =
+        text(".es-el-code-term, .es-el-code, .es-el-number") || fullText;
+      const id =
+        codeText.match(/\b\d{11,20}\b/)?.[0] ||
+        href.match(
+          /(?:purchase|auction|trade|card|id|regNumber)[=/_-]?(\d{6,20})/i,
+        )?.[1] ||
+        codeText.match(/\b(?:SBA|UTP|AST)[-\s]?\d{5,15}\b/i)?.[0] ||
+        "";
+
+      const title =
+        text(".es-el-name") ||
+        clean(r.find(".es-el-name a, a[href*='purchase' i]").first().text());
+
+      const amount =
+        text(".es-el-amount, .es-el-price") ||
+        fullText.match(/\b\d[\d ]*[.,]?\d*\s*(?:₽|руб\.?)/i)?.[0] ||
+        "";
+
+      const status =
+        text(".es-el-status, .es-el-state, [class*='status']") ||
+        fullText.match(STATUS_RE)?.[0] ||
+        "";
+
+      const region =
+        text(".es-el-region, .es-el-place") ||
+        fullText
+          .split(/[|\n]/)
+          .find((part) => part.length < 80 && REGION_RE.test(part)) ||
+        "";
+
+      const law = fullText.match(/(223|44)-ФЗ/i)?.[0]?.toUpperCase() || "";
+      const dates = fullText.match(/\d\d\.\d\d\.\d{4}/g) || [];
+      const fullUrl = safeUrl(href, url);
+      if (!id || title.length < 5 || !fullUrl) return;
+
+      rows.push({
+        id: clean(id),
+        source,
+        title: clean(title),
+        region: clean(region),
+        law,
+        price: price(amount),
+        date: date(dates[0] || ""),
+        end: date(dates[1] || ""),
+        url: fullUrl,
+        ...(status ? { status: clean(status) } : {}),
+      });
+    });
+    if (rows.length) return rows;
+  }
+
   const sel = selectors[source];
   if (!sel) return rows;
 
@@ -159,7 +229,9 @@ export function parse(html: string, source: string, url: string): Item[] {
 
       id =
         joined.match(/\b\d{11,20}\b/)?.[0] ||
-        href.match(/(?:purchase|auction|trade|card|id|regNumber)[=/_-]?(\d{6,20})/i)?.[1] ||
+        href.match(
+          /(?:purchase|auction|trade|card|id|regNumber)[=/_-]?(\d{6,20})/i,
+        )?.[1] ||
         joined.match(/\b(?:SBA|UTP|AST)[-\s]?\d{5,15}\b/i)?.[0] ||
         "";
 

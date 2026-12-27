@@ -29,7 +29,7 @@ export function classifyError(err: unknown): string {
     return "Площадка запросила CAPTCHA / проверку браузера";
   }
   if (/HTTP 429/i.test(msg)) {
-    return "HTTP 429 · Превышен лимит запросов";
+    return "HTTP 429 · Превышен лимит запросов (для ГосПлан задайте GOSPLAN_API_KEY в .env)";
   }
   if (/HTTP 403/i.test(msg)) {
     return "HTTP 403 · Доступ ограничен (возможна гео-блокировка или защита от ботов)";
@@ -41,6 +41,18 @@ export function classifyError(err: unknown): string {
     .replace(/^Error:\s*/, "")
     .split("\n")[0]
     .slice(0, 140);
+}
+
+function findYandexBrowser(): string | undefined {
+  const candidates = [
+    process.env.YANDEX_BROWSER,
+    process.env.LOCALAPPDATA
+      ? `${process.env.LOCALAPPDATA}\\Yandex\\YandexBrowser\\Application\\browser.exe`
+      : "",
+    "C:\\Program Files\\Yandex\\YandexBrowser\\Application\\browser.exe",
+    "C:\\Program Files (x86)\\Yandex\\YandexBrowser\\Application\\browser.exe",
+  ].filter(Boolean) as string[];
+  return candidates.find((p) => existsSync(p));
 }
 
 async function get(url: string, headers: Record<string, string> = {}) {
@@ -66,36 +78,50 @@ async function get(url: string, headers: Record<string, string> = {}) {
   return data;
 }
 
-async function browser(source: string, url: string) {
-  const yandex =
-    process.env.YANDEX_BROWSER ||
-    (process.env.LOCALAPPDATA
-      ? `${process.env.LOCALAPPDATA}\\Yandex\\YandexBrowser\\Application\\browser.exe`
-      : "");
+async function browser(
+  source: string,
+  url: string,
+): Promise<{ rows: Item[]; note?: string }> {
+  const yandex = findYandexBrowser();
   const b = await chromium.launch({
-    executablePath: yandex && existsSync(yandex) ? yandex : undefined,
-    timeout: 12000,
+    executablePath: yandex,
+    timeout: 15000,
+    args: ["--ignore-certificate-errors"],
   });
   try {
     const context = await b.newContext({
       locale: "ru-RU",
       userAgent: USER_AGENT,
+      ignoreHTTPSErrors: true,
     });
     const page = await context.newPage();
-    await page.goto(url, { timeout: 17000, waitUntil: "domcontentloaded" });
+    await page.goto(url, { timeout: 22000, waitUntil: "domcontentloaded" });
     await page
       .waitForSelector(
         source === "ЕИС"
           ? ".search-registry-entry-block"
-          : 'table td a[href*="purchase" i], table td a[href*="auction" i], table td a[href*="trade" i]',
-        { timeout: 8000 },
+          : ".purch-reestr-tbl-div, .element-in-one-string, .es-el-name, table td a[href*='purchase' i], table td a[href*='auction' i], table td a[href*='trade' i]",
+        { timeout: 12000 },
       )
       .catch(() => {});
+    if (source === "Сбербанк-АСТ") {
+      await page.waitForTimeout(1500);
+    }
     const html = await page.content();
     if (/captcha|я не робот|подозрительная активность/i.test(html)) {
       throw Error("Площадка запросила CAPTCHA");
     }
-    return parse(html, source, url);
+    const rows = parse(html, source, url);
+    if (!rows.length) {
+      const title = await page.title().catch(() => "");
+      return {
+        rows,
+        note: title
+          ? `страница «${title.slice(0, 60)}» (${yandex ? "Яндекс Браузер" : "Chromium"})`
+          : undefined,
+      };
+    }
+    return { rows };
   } finally {
     await b.close();
   }
@@ -179,11 +205,19 @@ async function fetchGosplan(
   const api = process.env.GOSPLAN_API_KEY;
   const endpoint = law === "223-ФЗ" ? "fz223" : "fz44";
   const q = encodeURIComponent(term);
-  const body = await get(
-    `https://${api ? "v2" : "v2test"}.gosplan.info/${endpoint}/purchases?stage=1&limit=50&skip=${(page - 1) * 50}&object_info=${q}`,
-    api ? { apikey: api } : {},
-  );
-  return fromGosplan(body, sourceName, law);
+  const url = `https://${api ? "v2" : "v2test"}.gosplan.info/${endpoint}/purchases?stage=1&limit=50&skip=${(page - 1) * 50}&object_info=${q}`;
+  const headers: Record<string, string> = api ? { apikey: api } : {};
+  try {
+    const body = await get(url, headers);
+    return fromGosplan(body, sourceName, law);
+  } catch (err) {
+    if (/HTTP 429/.test(String(err))) {
+      await new Promise((r) => setTimeout(r, 2000));
+      const body = await get(url, headers);
+      return fromGosplan(body, sourceName, law);
+    }
+    throw err;
+  }
 }
 
 export async function collect(
@@ -207,6 +241,7 @@ export async function collect(
   let failed = "";
   let done = 0;
   let usedFallback = false;
+  let diagNote = "";
   const queries = [...new Set(terms)].slice(0, 20);
   const base = "https://" + sites[source];
   const work: string[] = [];
@@ -240,6 +275,9 @@ export async function collect(
             ),
           );
         } else if (source === "ГосПлан") {
+          if (done > 0 && !process.env.GOSPLAN_API_KEY) {
+            await new Promise((r) => setTimeout(r, 1500));
+          }
           rows = await fetchGosplan(term, page, source, "44-ФЗ");
         } else {
           const url =
@@ -257,7 +295,9 @@ export async function collect(
                   : base;
 
           if (source === "Сбербанк-АСТ") {
-            rows = await browser(source, url);
+            const res = await browser(source, url);
+            rows = res.rows;
+            if (res.note) diagNote = res.note;
           } else {
             let primaryError: unknown = null;
             try {
@@ -268,7 +308,10 @@ export async function collect(
             }
             if (source === "ЕИС" && !rows.length) {
               try {
-                rows = await browser(source, url);
+                const res = await browser(source, url);
+                rows = res.rows;
+                if (res.note) diagNote = res.note;
+                if (rows.length) primaryError = null;
               } catch (browserErr) {
                 primaryError = browserErr;
               }
@@ -280,7 +323,10 @@ export async function collect(
             ) {
               try {
                 rows = await fetchGosplan(term, page, "ЕИС", "44-ФЗ");
-                if (rows.length) usedFallback = true;
+                if (rows.length) {
+                  usedFallback = true;
+                  primaryError = null;
+                }
               } catch (fallbackErr) {
                 throw primaryError || fallbackErr;
               }
@@ -330,7 +376,7 @@ export async function collect(
     raw
       ? `Получено строк: ${raw}`
       : done
-        ? "Карточки не найдены — проверьте выдачу"
+        ? `Карточки не найдены${diagNote ? ` (${diagNote})` : " — проверьте выдачу"}`
         : "",
     usedFallback ? "резерв через ГосПлан API" : "",
     failed,

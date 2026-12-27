@@ -102,6 +102,30 @@ assert.equal(sberRows[1].id, "77441122");
 assert.equal(sberRows[1].status, "Закупка завершена");
 assert.equal(stageTone(sberRows[1].status), "closed");
 
+// 2b. Sberbank-AST modern div-card layout (.purch-reestr-tbl-div)
+const sberDivHtml = `
+<div class="purch-reestr-tbl-div">
+  <div class="es-el-code-term">0173100000126000456</div>
+  <div class="es-el-name"><a href="/purchase/card/0173100000126000456">Инженерно-геодезические изыскания (223-ФЗ)</a></div>
+  <div class="es-el-amount">875 000,00 ₽</div>
+  <div class="es-el-status">Подача заявок</div>
+  <div class="es-el-region">Свердловская область</div>
+  <div class="es-el-date">24.12.2026 — 19.01.2027</div>
+</div>
+`;
+const sberDivRows = parse(
+  sberDivHtml,
+  "Сбербанк-АСТ",
+  "https://www.sberbank-ast.ru/purchaseList.aspx",
+);
+assert.equal(sberDivRows.length, 1, "Sberbank-AST div layout should parse 1 card");
+assert.equal(sberDivRows[0].id, "0173100000126000456");
+assert.equal(sberDivRows[0].status, "Подача заявок");
+assert.equal(sberDivRows[0].price, 875000);
+assert.equal(sberDivRows[0].region, "Свердловская область");
+assert.equal(sberDivRows[0].date, "2026-12-24");
+assert.equal(sberDivRows[0].end, "2027-01-19");
+
 // 3. B2B-Center fixture
 const b2bHtml = `
 <div class="panel-procedure">
