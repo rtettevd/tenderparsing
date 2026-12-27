@@ -39,12 +39,17 @@ import {
 import {
   defaults,
   automatic,
-  sites,
+  platformCatalog,
+  workStatusList,
+  stageTone,
+  workTone,
   match,
   key,
   type Settings,
   type Item,
   type Log,
+  type WorkStatus,
+  type PlatformCategory,
 } from "./model";
 import { regions } from "./regions";
 import snapshot from "./snapshot.json";
@@ -135,6 +140,9 @@ export default function Home() {
     [sort, S] = useState(0),
     [limit, L] = useState(15),
     [fav, A] = useState<string[]>([]),
+    [workMap, WM] = useState<Record<string, WorkStatus>>({}),
+    [workFilter, WF] = useState<string>(""),
+    [platformCat, PC] = useState<PlatformCategory | "Все">("Все"),
     [items, I] = useState<Item[]>(snapshot.items),
     [at, U] = useState(snapshot.at),
     [cfg, C] = useState(defaults),
@@ -163,10 +171,13 @@ export default function Home() {
       I(d.items);
       U(d.at);
       J(d.logs);
+      if (d.workStatuses && typeof d.workStatuses === "object") {
+        WM(d.workStatuses);
+      }
       if (first) {
-        C(d.settings);
-        H(d.settings);
-        A(d.favorites);
+        C({ ...defaults, ...(d.settings || {}) });
+        H({ ...defaults, ...(d.settings || {}) });
+        A(d.favorites || []);
         R(true);
       }
     } catch {
@@ -224,6 +235,7 @@ export default function Home() {
     O(false);
     Until("");
     Ex("");
+    WF("");
     L(15);
   }
   async function config(next: Settings) {
@@ -276,14 +288,35 @@ export default function Home() {
       N("Не удалось сохранить");
     }
   }
+  async function setWorkStatus(x: Item, status: WorkStatus) {
+    const k = key(x);
+    const prev = workMap;
+    const next: Record<string, WorkStatus> = { ...workMap };
+    if (status) next[k] = status;
+    else delete next[k];
+    WM(next);
+    try {
+      await send("workStatuses", next);
+    } catch {
+      WM(prev);
+      N("Не удалось сохранить метку заявки");
+    }
+  }
   const filtered = useMemo(
     () =>
       items
         .filter(
           (x) =>
             (view !== 1 || fav.includes(key(x))) &&
+            (!workFilter ||
+              (workFilter === "__none__"
+                ? !workMap[key(x)]
+                : workMap[key(x)] === workFilter)) &&
             (!q.trim() ||
-              match([x.title, x.id, x.region, x.source].join(" "), q)) &&
+              match(
+                [x.title, x.id, x.region, x.source, x.status || ""].join(" "),
+                q,
+              )) &&
             (!reg.length ||
               reg.some((a) =>
                 x.region.toLowerCase().includes(a.toLowerCase()),
@@ -292,7 +325,10 @@ export default function Home() {
             (!src.length || src.includes(x.source)) &&
             (!min || x.price >= +min) &&
             (!max || (x.price > 0 && x.price <= +max)) &&
-            (!active || x.end >= today) &&
+            (!active ||
+              ((!x.end || x.end >= today) &&
+                stageTone(x.status) !== "closed" &&
+                stageTone(x.status) !== "cancel")) &&
             (!law || law === x.law) &&
             (!until || (!!x.end && x.end <= until)) &&
             !match(x.title, exclude),
@@ -313,6 +349,8 @@ export default function Home() {
       items,
       view,
       fav,
+      workMap,
+      workFilter,
       q,
       reg,
       cat,
@@ -336,6 +374,8 @@ export default function Home() {
         "Руб.",
         "Регион",
         "Источник",
+        "Статус площадки",
+        "Моя метка",
         "Закон",
         "Дата",
         "До",
@@ -347,6 +387,8 @@ export default function Home() {
         x.price,
         x.region,
         x.source,
+        x.status || "",
+        workMap[key(x)] || "",
         x.law,
         x.date,
         x.end,
@@ -403,7 +445,13 @@ export default function Home() {
   };
   const options = group[modal],
     extra = !!(active || law || until || exclude),
-    has = extra || min || max || q || reg.length + cat.length + src.length > 0;
+    has =
+      extra ||
+      min ||
+      max ||
+      q ||
+      workFilter ||
+      reg.length + cat.length + src.length > 0;
   const header = (i: number) => {
     const Icon = icons[i];
     return (
@@ -434,7 +482,10 @@ export default function Home() {
       geo = c === "Геодезия",
       expired = x.end && x.end < today,
       urgent =
-        x.end && !expired && +new Date(x.end) - +new Date(today) < 3 * 86400000;
+        x.end && !expired && +new Date(x.end) - +new Date(today) < 3 * 86400000,
+      ws = workMap[key(x)] || "",
+      platformStatusTone = stageTone(x.status),
+      personalTone = workTone(ws);
     return (
       <article className="panel result" key={key(x)}>
         <div className="topline">
@@ -454,7 +505,17 @@ export default function Home() {
             {c}
           </span>
           {x.law && <span className="law">{x.law}</span>}
-          <span>№ {x.id}</span>
+          <span className="tnum">№ {x.id}</span>
+          {x.status && (
+            <span className={"status-text " + platformStatusTone}>
+              · {x.status}
+            </span>
+          )}
+          {ws && (
+            <span className={"status-text work-mark " + personalTone}>
+              · Моя метка: {ws}
+            </span>
+          )}
         </div>
         <button
           className="title"
@@ -474,14 +535,14 @@ export default function Home() {
             <Building2 />
             {x.source}
           </span>
-          <span className={urgent ? "urgent" : ""}>
+          <span className={"tnum " + (urgent ? "urgent" : "")}>
             <CalendarDays />
             {expired ? "Завершён " : x.end ? "До " : "Срок: "}
             {fmt(x.end)}
           </span>
         </div>
         <div className="payment">
-          <strong>{money(x)}</strong>
+          <strong className="tnum">{money(x)}</strong>
           <span>Начальная цена</span>
         </div>
         {favorite(x)}
@@ -602,10 +663,28 @@ export default function Home() {
                     );
                   })}
                 </div>
+                <div className="work-filter" role="tablist" aria-label="Фильтр по рабочей метке">
+                  {(["", ...workStatusList, "__none__"] as const).map((st) => {
+                    const label =
+                      st === "" ? "Все метки" : st === "__none__" ? "Без метки" : st;
+                    return (
+                      <button
+                        key={label}
+                        className={"seg " + (workFilter === st ? "on" : "")}
+                        onClick={() => {
+                          WF(st);
+                          L(15);
+                        }}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
               </section>
               <div className="toolbar">
                 <h2>
-                  Тендеры <em>{filtered.length}</em>
+                  Тендеры <em className="tnum">{filtered.length}</em>
                 </h2>
                 {has && (
                   <button className="link" onClick={reset}>
@@ -686,69 +765,141 @@ export default function Home() {
               ))}
             </section>
           )}
-          {view === 3 && (
-            <>
-              <section className="panel block">
-                <h2>Автоматический сбор</h2>
-                <p>
-                  Включите источники для поиска. Проверка загружает выдачу
-                  «кадастр» и сохраняет совпадения. Доступность зависит от сети
-                  и ограничений сайта.
-                </p>
-                {automatic.map((a) => {
-                  const l = logs.find((x) => x.source === a);
-                  return (
-                    <div className="line" key={a}>
-                      <input
-                        type="checkbox"
-                        checked={cfg.enabled.includes(a)}
-                        onChange={() =>
-                          config({ ...cfg, enabled: toggle(cfg.enabled, a) })
-                        }
-                      />
-                      <div>
-                        <a href={"https://" + sites[a]} target="_blank">
-                          {a} <ExternalLink />
-                        </a>
-                        <p className={l && !l.ok ? "urgent" : ""}>
-                          {l
-                            ? l.message + " · " + stamp(l.at)
-                            : ["ЕИС", "Сбербанк-АСТ"].includes(a)
-                              ? "Экспериментально · нужен тест на ПК"
-                              : "Нет проверок на этом ПК"}
-                        </p>
-                      </div>
+          {view === 3 && (() => {
+            const sampleWord = (q.trim() || cfg.words || "кадастр")
+              .split(/[,;\n]/)[0]
+              .trim();
+            const encoded = encodeURIComponent(sampleWord || "кадастр");
+            const groups: PlatformCategory[] = [
+              "Автосбор",
+              "Федеральные и крупные ЭТП",
+              "Коммерческие и B2B",
+              "Агрегаторы и малые закупки",
+            ];
+            const visibleGroups =
+              platformCat === "Все" ? groups : [platformCat];
+            return (
+              <>
+                <div className="panel block cat-bar">
+                  <div className="work-filter" role="tablist" aria-label="Категории площадок">
+                    {(["Все", ...groups] as const).map((gName) => (
                       <button
-                        className="control"
-                        disabled={busy}
-                        onClick={() => run(a)}
+                        key={gName}
+                        className={"seg " + (platformCat === gName ? "on" : "")}
+                        onClick={() => PC(gName)}
                       >
-                        <RotateCw />
-                        Проверить
+                        {gName}
                       </button>
-                    </div>
+                    ))}
+                  </div>
+                </div>
+                {visibleGroups.map((groupName) => {
+                  const list = platformCatalog.filter(
+                    (p) => p.category === groupName,
+                  );
+                  if (groupName === "Автосбор") {
+                    return (
+                      <section className="panel block" key={groupName}>
+                        <h2>Автоматический сбор ({list.length})</h2>
+                        <p>
+                          Включите источники для поиска. Проверка загружает
+                          выдачу «кадастр» и сохраняет совпадения. Для ЕИС при
+                          включённом резерве сработает ГосПлан API.
+                        </p>
+                        {list.map((p) => {
+                          const l = logs.find((x) => x.source === p.name);
+                          return (
+                            <div className="line" key={p.name}>
+                              <input
+                                type="checkbox"
+                                checked={cfg.enabled.includes(p.name)}
+                                onChange={() =>
+                                  config({
+                                    ...cfg,
+                                    enabled: toggle(cfg.enabled, p.name),
+                                  })
+                                }
+                              />
+                              <div>
+                                <a
+                                  href={
+                                    p.search
+                                      ? p.search(encoded)
+                                      : "https://" + p.host
+                                  }
+                                  target="_blank"
+                                >
+                                  {p.name} <ExternalLink />
+                                </a>
+                                <p>{p.access}</p>
+                                <p className={l && !l.ok ? "urgent" : ""}>
+                                  {l
+                                    ? l.message + " · " + stamp(l.at)
+                                    : p.name === "ЕИС" ||
+                                        p.name === "Сбербанк-АСТ"
+                                      ? "Требуется проверка на ПК в РФ (Яндекс Браузер / сертификаты Минцифры)"
+                                      : "Нет проверок на этом ПК"}
+                                </p>
+                              </div>
+                              <button
+                                className="control"
+                                disabled={busy}
+                                onClick={() => run(p.name)}
+                              >
+                                <RotateCw />
+                                Проверить
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </section>
+                    );
+                  }
+                  return (
+                    <section className="panel block" key={groupName}>
+                      <h2>
+                        {groupName} ({list.length})
+                      </h2>
+                      <p>
+                        Площадки для ручного поиска и дальнейшего подключения.
+                        Ссылки открываются с запросом «{sampleWord || "кадастр"}»
+                        там, где сайт поддерживает прямой параметр поиска.
+                      </p>
+                      {list.map((p) => (
+                        <div className="line" key={p.name}>
+                          <div>
+                            <a
+                              href={
+                                p.search
+                                  ? p.search(encoded)
+                                  : "https://" + p.host
+                              }
+                              target="_blank"
+                            >
+                              {p.name} <ExternalLink />
+                            </a>
+                            <p>
+                              {p.host} · {p.access}
+                            </p>
+                          </div>
+                          <a
+                            className="control"
+                            href={
+                              p.search ? p.search(encoded) : "https://" + p.host
+                            }
+                            target="_blank"
+                          >
+                            Открыть
+                            <ExternalLink />
+                          </a>
+                        </div>
+                      ))}
+                    </section>
                   );
                 })}
-              </section>
-              <section className="panel block">
-                <h2>Ручной поиск</h2>
-                <p>Дополнительные площадки без автоматического сбора.</p>
-                {Object.keys(sites)
-                  .slice(6)
-                  .map((a) => (
-                    <a
-                      className="line"
-                      key={a}
-                      target="_blank"
-                      href={"https://" + sites[a]}
-                    >
-                      {a}
-                      <ExternalLink />
-                    </a>
-                  ))}
-              </section>
-            </>
-          )}
+              </>
+            );
+          })()}
           {(view === 4 || view === 5) && (
             <section className="panel block form">
               {view === 4 ? (
@@ -829,6 +980,17 @@ export default function Home() {
                         })
                       }
                     />
+                  </label>
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      checked={draft.eisFallbackGosplan !== false}
+                      onChange={(e) =>
+                        H({ ...draft, eisFallbackGosplan: e.target.checked })
+                      }
+                    />
+                    Резерв для ЕИС через ГосПлан API при ошибке или пустом ответе
+                    (ключ GOSPLAN_API_KEY в .env — опционально)
                   </label>
                   <h2>Категории и ключевые слова</h2>
                   {Object.entries(draft.groups).map(([name, words]) => (
@@ -952,10 +1114,6 @@ export default function Home() {
               <a className="link" href="/manual.txt" download>
                 Скачать инструкцию <Download />
               </a>
-              <br />
-              <a className="link" href="/TenderScan.zip" download>
-                Скачать проект для Windows (ZIP) <Download />
-              </a>
             </section>
           )}
         </div>
@@ -1071,18 +1229,43 @@ export default function Home() {
             {modal === "Карточка тендера" && detail ? (
               <>
                 <div className="row">
-                  № {detail.id} · {detail.source}
+                  <span className="tnum">
+                    № {detail.id} · {detail.source}
+                  </span>
                   {favorite(detail)}
                 </div>
                 <h3>{detail.title}</h3>
-                <h2>{money(detail)}</h2>
-                <p>
-                  {detail.region} · {detail.law}
+                <h2 className="tnum">{money(detail)}</h2>
+                <p className="tnum">
+                  {detail.region || "Регион не указан"}
+                  {detail.law ? " · " + detail.law : ""}
+                  <br />
+                  Статус площадки:{" "}
+                  <strong className={"status-text " + stageTone(detail.status)}>
+                    {detail.status || "Не передан площадкой"}
+                  </strong>
                   <br />
                   Дата начала: {fmt(detail.date)}
                   <br />
                   Окончание подачи: {fmt(detail.end)}
                 </p>
+                <div className="work-editor">
+                  <span className="work-label">Моя рабочая метка</span>
+                  <div className="work-filter">
+                    {(["", ...workStatusList] as WorkStatus[]).map((st) => (
+                      <button
+                        key={st || "none"}
+                        className={
+                          "seg " +
+                          ((workMap[key(detail)] || "") === st ? "on" : "")
+                        }
+                        onClick={() => setWorkStatus(detail, st)}
+                      >
+                        {st || "Без метки"}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <a className="primary" href={detail.url} target="_blank">
                   Открыть на площадке <ArrowRight />
                 </a>

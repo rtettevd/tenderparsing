@@ -858,3 +858,91 @@ input[type="checkbox"] {
     width: 100%;
   }
 }
+
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+.status-text {
+  font-weight: 560;
+  color: var(--muted);
+}
+
+.status-text.open {
+  color: #16a34a;
+}
+
+.status-text.review {
+  color: #d97706;
+}
+
+.status-text.closed {
+  color: #64748b;
+}
+
+.status-text.cancel {
+  color: #dc2626;
+}
+
+.work-mark {
+  font-weight: 600;
+}
+
+.work-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.cat-bar {
+  padding: 14px 18px;
+}
+
+.cat-bar .work-filter {
+  margin-top: 0;
+}
+
+.seg {
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 520;
+  color: var(--muted);
+  background: #f1f5f9;
+  border-radius: 7px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+.seg:hover {
+  color: var(--ink);
+  background: #e7eef5;
+}
+
+.seg.on {
+  background: var(--green);
+  color: #ffffff;
+}
+
+.work-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.work-label {
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--ink);
+}
+
+.work-editor .work-filter {
+  margin-top: 0;
+}
+
+.topline {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+

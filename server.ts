@@ -63,9 +63,17 @@ async function main() {
     try {
       await startStore();
       const meta = await readAllState();
+      const savedSettings =
+        meta.settings && typeof meta.settings === "object"
+          ? (meta.settings as Partial<Settings>)
+          : {};
       res.json({
-        settings: meta.settings ?? defaults,
+        settings: { ...defaults, ...savedSettings },
         favorites: meta.favorites ?? [],
+        workStatuses:
+          meta.workStatuses && typeof meta.workStatuses === "object"
+            ? meta.workStatuses
+            : {},
         logs: meta.logs ?? [],
         at: meta.at ?? snapshot.at,
         items: await readAllItems(),
@@ -81,7 +89,11 @@ async function main() {
       await startStore();
       const { action, value } = req.body ?? {};
 
-      if (action === "favorites" || action === "settings") {
+      if (
+        action === "favorites" ||
+        action === "settings" ||
+        action === "workStatuses"
+      ) {
         await writeState(action, value);
         res.json({ ok: true });
         return;

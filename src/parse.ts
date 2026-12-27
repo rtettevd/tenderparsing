@@ -1,10 +1,13 @@
 import { load } from "cheerio";
 import type { Item } from "./model.ts";
+
 const clean = (s: string) => s.replace(/\s+/g, " ").trim();
+
 export const date = (s: string) => {
   const m = s.match(/(\d\d)\.(\d\d)\.(\d{4}|\d\d)/);
   return m ? `${m[3].length === 2 ? "20" : ""}${m[3]}-${m[2]}-${m[1]}` : "";
 };
+
 const price = (s: string) =>
   Number(
     s
@@ -12,9 +15,28 @@ const price = (s: string) =>
       .replace(",", ".")
       .match(/\d+(?:\.\d+)?/)?.[0] || 0,
   );
-export function parse(html: string, source: string, url: string) {
-  const $ = load(html),
-    rows: Item[] = [];
+
+const STATUS_RE =
+  /(подача заявок|при[её]м заявок|работа комиссии|рассмотрение заявок|определение поставщика завершено|определение поставщика отменено|закупка завершена|закупка отменена|торги завершены|заверш[её]н[аоы]?|проведен[аоы]?|отмен[её]н[аоы]?|не состоял(?:ся|ась|ось)|архив|черновик)/i;
+
+const REGION_RE =
+  /(област[ьи]|край|республик[аи]|автономн|москва|санкт-петербург|севастополь)/i;
+
+function safeUrl(href: string, base: string): string | null {
+  if (!href || /^(javascript:|#)/i.test(href.trim())) return null;
+  try {
+    const parsed = new URL(href, base);
+    if (!/^https?:$/.test(parsed.protocol)) return null;
+    return parsed.href.split("#")[0];
+  } catch {
+    return null;
+  }
+}
+
+export function parse(html: string, source: string, url: string): Item[] {
+  const $ = load(html);
+  const rows: Item[] = [];
+
   const selectors: Record<string, string> = {
     РосТендер: "article.tender-row",
     "B2B-Center": ".panel-procedure",
@@ -22,26 +44,35 @@ export function parse(html: string, source: string, url: string) {
     "Портал поставщиков": 'a[href*="/auction/"]',
     "Сбербанк-АСТ": "tr",
   };
-  $(selectors[source]).each((_, el) => {
-    const r = $(el),
-      text = (q: string) => clean(r.find(q).first().text()),
-      link = (q: string) => r.find(q).first().attr("href") || "";
-    let id = "",
-      title = "",
-      law = "",
-      region = "",
-      end = "",
-      start = "",
-      href = "",
-      amount = "";
+
+  const sel = selectors[source];
+  if (!sel) return rows;
+
+  $(sel).each((_, el) => {
+    const r = $(el);
+    const text = (q: string) => clean(r.find(q).first().text());
+    const link = (q: string) => r.find(q).first().attr("href") || "";
+
+    let id = "";
+    let title = "";
+    let law = "";
+    let region = "";
+    let end = "";
+    let start = "";
+    let href = "";
+    let amount = "";
+    let status = "";
+
     if (source === "РосТендер") {
-      id = r.attr("id") || "";
+      id = r.attr("id") || text(".tender__number").replace(/\D/g, "");
       title = text(".description");
       href = link(".description");
       region = text("a.tender__region-link");
       end = text(".tender__date-end");
       start = text(".tender__date-start");
       amount = text(".starting-price__price");
+      status =
+        text(".tender__state, .tender__status, [class*='tender-status']") || "";
       law = r.find(".b-44").length
         ? "44-ФЗ"
         : r.find(".b-223").length
@@ -55,17 +86,54 @@ export function parse(html: string, source: string, url: string) {
       end = r.text().match(/до\s*\d\d\.\d\d\.\d{4}/)?.[0] || "";
       region = r.find(".cds-font-weight-bold.cds-mr-xs").last().text();
       amount = r.text().match(/[\d ]+[.,]?\d*\s*₽/)?.[0] || "";
-    } else if (source === "ЕИС") {
-      id = text(".registry-entry__header-mid__number").replace(/\D/g, "");
-      title = text(".registry-entry__body-value");
-      href = link(".registry-entry__header-mid__number a");
-      amount = text(".price-block__value");
-      start = text(".data-block__value");
-      end = r.find(".data-block__value").last().text();
-      law =
-        text(".registry-entry__header-top__title").match(/(223|44)-ФЗ/)?.[0] ||
+      status =
+        text(".panel-procedure__status, [class*='status']") ||
+        r.text().match(STATUS_RE)?.[0] ||
         "";
-      region = text(".registry-entry__region");
+    } else if (source === "ЕИС") {
+      href =
+        link(".registry-entry__header-mid__number a") ||
+        link('a[href*="common-info.html"]') ||
+        link('a[href*="/order/notice/"]');
+      id =
+        text(".registry-entry__header-mid__number").replace(/\D/g, "") ||
+        href.match(/regNumber=(\d+)/i)?.[1] ||
+        "";
+      title =
+        text(".registry-entry__body-value") ||
+        text(".registry-entry__body-href a");
+      amount = text(".price-block__value");
+      status =
+        text(".registry-entry__header-mid__title") ||
+        text(".registry-entry__header-mid__status");
+
+      // Match each date label to its adjacent value block accurately
+      r.find(".data-block__title").each((_, titleEl) => {
+        const label = clean($(titleEl).text()).toLowerCase();
+        const val = clean($(titleEl).next(".data-block__value").text());
+        if (!val) return;
+        if (!start && /размещ|опублик/.test(label)) start = val;
+        if (!end && /окончан/.test(label)) end = val;
+      });
+      if (!start || !end) {
+        const vals = r
+          .find(".data-block__value")
+          .map((_, d) => clean($(d).text()))
+          .get()
+          .filter(Boolean);
+        if (!start && vals.length) start = vals[0];
+        if (!end && vals.length > 1) end = vals[vals.length - 1];
+      }
+
+      law =
+        (
+          text(".registry-entry__header-top__title") +
+          " " +
+          clean(r.text())
+        ).match(/(223|44)-ФЗ/)?.[0] || "";
+      region =
+        text(".registry-entry__region") ||
+        text(".registry-entry__body-href + .registry-entry__body-title");
     } else if (source === "Портал поставщиков") {
       href = r.attr("href") || "";
       id = href.match(/auction\/(\d+)/)?.[1] || "";
@@ -73,38 +141,83 @@ export function parse(html: string, source: string, url: string) {
       const t = clean(r.parent().parent().text());
       amount = t.match(/[\d ]+[.,]?\d*\s*₽/)?.[0] || "";
       end = t.match(/до\s*\d\d\.\d\d\.\d{4}/)?.[0] || "";
-    } else {
+      status = t.match(STATUS_RE)?.[0] || "";
+    } else if (source === "Сбербанк-АСТ") {
+      if (r.find("th").length || r.find("table").length) return;
       const cells = r
         .children("td")
-        .map((i, e) => clean($(e).text()))
-        .get();
-      if (cells.length < 3 || r.find("table").length) return;
-      id = cells.join(" ").match(/\b\d{11,20}\b/)?.[0] || "";
-      title = cells.sort((a, b) => b.length - a.length)[0];
-      href = link('a[href*="purchase" i]');
-      amount = cells.find((s) => /₽|руб/i.test(s) && s.length < 42) || "";
-      const dates = r.text().match(/\d\d\.\d\d\.\d{4}/g) || [];
+        .map((_, e) => clean($(e).text()))
+        .get()
+        .filter(Boolean);
+      if (cells.length < 3) return;
+
+      const joined = cells.join(" ");
+      href =
+        link(
+          'a[href*="purchase" i], a[href*="auction" i], a[href*="trade" i], a[href*="card" i], a[href*="notice" i]',
+        ) || link('a[href]:not([href^="#"]):not([href^="javascript:"])');
+
+      id =
+        joined.match(/\b\d{11,20}\b/)?.[0] ||
+        href.match(/(?:purchase|auction|trade|card|id|regNumber)[=/_-]?(\d{6,20})/i)?.[1] ||
+        joined.match(/\b(?:SBA|UTP|AST)[-\s]?\d{5,15}\b/i)?.[0] ||
+        "";
+
+      const statusCell = cells.find((c) => c.length < 64 && STATUS_RE.test(c));
+      status = statusCell
+        ? statusCell.match(STATUS_RE)?.[0] || statusCell
+        : joined.match(STATUS_RE)?.[0] || "";
+
+      // Pick longest descriptive cell without mutating the original array
+      const candidates = cells.filter(
+        (c) =>
+          c.length >= 10 &&
+          c !== statusCell &&
+          !/^(?:[\d\s.,]+(?:₽|руб\.?)|\d\d\.\d\d\.\d{4}.*)$/i.test(c),
+      );
+      title = [...candidates].sort((a, b) => b.length - a.length)[0] || "";
+      if (title.length < 10) {
+        const anchorText = clean(
+          r
+            .find(
+              'a[href*="purchase" i], a[href*="auction" i], a[href*="trade" i], a[href*="card" i]',
+            )
+            .first()
+            .text(),
+        );
+        if (anchorText.length >= 5) title = anchorText;
+      }
+
+      amount =
+        cells.find((s) => /₽|руб/i.test(s) && s.length < 48) ||
+        joined.match(/\b\d[\d ]*[.,]\d{2}\s*(?:₽|руб\.?)/i)?.[0] ||
+        "";
+      const dates = joined.match(/\d\d\.\d\d\.\d{4}/g) || [];
       start = dates[0] || "";
       end = dates[1] || "";
+
+      law = joined.match(/(223|44)-ФЗ/i)?.[0]?.toUpperCase() || "";
+      region =
+        cells.find((c) => c.length < 70 && c !== title && REGION_RE.test(c)) ||
+        "";
     }
-    if (
-      !id ||
-      title.length < 5 ||
-      !href ||
-      !/^https?:/.test(new URL(href, url).protocol)
-    )
-      return;
+
+    const fullUrl = safeUrl(href, url);
+    if (!id || title.length < 5 || !fullUrl) return;
+
     rows.push({
-      id,
+      id: clean(id),
       source,
-      title,
+      title: clean(title),
       region: clean(region),
-      law,
+      law: clean(law),
       price: price(amount),
       date: date(start),
       end: date(end),
-      url: new URL(href, url).href.split("#")[0],
+      url: fullUrl,
+      ...(status ? { status: clean(status) } : {}),
     });
   });
+
   return rows;
 }
