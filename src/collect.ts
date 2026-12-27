@@ -63,6 +63,248 @@ const SBERBANK_URLS = [
   "https://utp.sberbank-ast.ru/AP/NBT/PurchaseList/0/0/0/0",
 ];
 
+const BROWSER_WAIT_SELECTORS: Record<string, string> = {
+  ЕИС: ".search-registry-entry-block",
+  "Сбербанк-АСТ":
+    ".purch-reestr-tbl-div, .element-in-one-string, .es-el-name, table td a[href*='purchase' i], table td a[href*='auction' i], table td a[href*='trade' i], input[type='search'], #searchInput",
+  "РТС-тендер":
+    ".card-item, .search-results__item, .tender-item, [class*='procedure-card'], a[href*='regNumber' i], a[href*='/tender' i]",
+  Росэлторг:
+    ".search-results__item, .search-form-table__row, .procedure-card, a[href*='/procedure/' i]",
+  "ТЭК-Торг":
+    ".section-procurement__item, .procedure-item, .tender-list__item, a[href*='/procedures/' i]",
+  "ЭТП ГПБ":
+    ".procedure__card, .procedures__item, .procedure-card, a[href*='/procedure/' i], a[href*='/procedures/' i]",
+};
+
+function safeDateStr(val: unknown): string {
+  const s = String(val ?? "").trim();
+  if (!s) return "";
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  return date(s);
+}
+
+function scalarText(
+  val: unknown,
+  preferredKeys: string[] = ["name", "fullName", "title", "label", "text", "value", "code"],
+): string {
+  if (val === undefined || val === null) return "";
+  if (typeof val === "string" || typeof val === "number" || typeof val === "boolean") {
+    return String(val).trim();
+  }
+  if (typeof val === "object" && !Array.isArray(val)) {
+    const obj = val as Record<string, unknown>;
+    for (const k of preferredKeys) {
+      const v = obj[k];
+      if (typeof v === "string" || typeof v === "number") {
+        const s = String(v).trim();
+        if (s) return s;
+      }
+    }
+  }
+  return "";
+}
+
+function safePriceNum(val: unknown): number {
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  const s = scalarText(val, ["value", "amount", "sum", "price"])
+    .replace(/[\s\u00a0]/g, "")
+    .replace(",", ".");
+  const m = s.match(/\d+(?:\.\d+)?/);
+  return m ? Number(m[0]) || 0 : 0;
+}
+
+export function extractItemsFromJson(
+  payload: unknown,
+  source: string,
+  baseUrl: string,
+): Item[] {
+  const out = new Map<string, Item>();
+  const visited = new Set<unknown>();
+  const nonTenderUrlRe =
+    /\/(?:news|help|faq|about|contacts|privacy|terms|login|auth|register|tariffs|docs)(?:[/?#]|$)/i;
+  const tenderUrlRe =
+    /(?:procedure|procedures|tender|tenders|purchase|purchases|notice|lot|auction|regNumber)/i;
+
+  const pick = (obj: Record<string, unknown>, keys: string[]): unknown => {
+    for (const k of keys) {
+      const v = obj[k];
+      if (v !== undefined && v !== null && v !== "") return v;
+    }
+    return undefined;
+  };
+
+  const tryObject = (obj: Record<string, unknown>): boolean => {
+    const rawId = pick(obj, [
+      "regNumber",
+      "purchase_number",
+      "purchaseNumber",
+      "registryNumber",
+      "procedureNumber",
+      "noticeNumber",
+      "number",
+      "code",
+      "lotId",
+      "id",
+    ]);
+    const rawTitle = pick(obj, [
+      "object_info",
+      "purchaseName",
+      "procedureName",
+      "lotName",
+      "subject",
+      "title",
+      "name",
+      "description",
+    ]);
+    const id = scalarText(rawId, ["value", "number", "code", "id"]);
+    const title = scalarText(rawTitle, ["name", "title", "text", "value"])
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!id || !title || title.length < 8 || id.length < 3 || id.length > 48) {
+      return false;
+    }
+
+    const rawPrice = pick(obj, [
+      "max_price",
+      "maxPrice",
+      "startPrice",
+      "initialPrice",
+      "price",
+      "sum",
+      "nmck",
+      "amount",
+    ]);
+    const rawEnd = pick(obj, [
+      "collecting_finished_at",
+      "endDate",
+      "dateEnd",
+      "dateTo",
+      "submissionEndDate",
+      "applicationEndDate",
+      "finishDate",
+      "deadline",
+    ]);
+    const rawDate = pick(obj, [
+      "publish_date",
+      "publishDate",
+      "beginDate",
+      "dateStart",
+      "dateFrom",
+      "startDate",
+      "createdAt",
+      "publishedAt",
+    ]);
+    const rawUrl = scalarText(pick(obj, ["url", "link", "href", "eisUrl", "cardUrl"]));
+    if (rawUrl && nonTenderUrlRe.test(rawUrl)) return false;
+
+    const rawStatus = pick(obj, [
+      "stage_name",
+      "status_name",
+      "stateName",
+      "statusName",
+      "stageName",
+      "status",
+      "state",
+    ]);
+    const rawRegion = pick(obj, [
+      "regionName",
+      "region_name",
+      "region",
+      "deliveryPlace",
+      "place",
+      "address",
+    ]);
+    const rawLaw = pick(obj, [
+      "federalLawName",
+      "law",
+      "fz",
+      "sectionName",
+      "section",
+      "type",
+    ]);
+
+    // Require strong procurement signal so news, banners, and dictionaries are never imported
+    const hasProcurementSignal =
+      rawPrice !== undefined ||
+      rawEnd !== undefined ||
+      /^\d{10,20}$/.test(id) ||
+      /^(?:SBR|COM|GP|UTP)/i.test(id) ||
+      (!!rawUrl && tenderUrlRe.test(rawUrl));
+    if (!hasProcurementSignal) return false;
+
+    let url = baseUrl;
+    if (rawUrl && /^https?:\/\//i.test(rawUrl)) {
+      url = rawUrl.split("#")[0];
+    } else if (rawUrl && rawUrl.startsWith("/")) {
+      try {
+        url = new URL(rawUrl, baseUrl).href.split("#")[0];
+      } catch {
+        url = baseUrl;
+      }
+    }
+
+    const customer = scalarText(
+      pick(obj, ["customerName", "organizerName", "customer", "organizer"]),
+    );
+    const regionStr = scalarText(rawRegion, ["name", "fullName", "title", "code"]);
+    const region =
+      (/^\d{1,2}$/.test(regionStr) ? regionNameFromCode(regionStr) : "") ||
+      inferRegion(regionStr) ||
+      inferRegion(`${customer} ${title}`) ||
+      (regionStr && regionStr.length < 80 ? regionStr : "");
+
+    const lawStr = scalarText(rawLaw, ["name", "title", "code", "value"]);
+    const law =
+      /^(?:223)$/.test(lawStr) || /(?:^|\D)223\s*-?\s*(?:ФЗ|fz)/i.test(`${lawStr} ${title}`)
+        ? "223-ФЗ"
+        : /^(?:44)$/.test(lawStr) || /(?:^|\D)44\s*-?\s*(?:ФЗ|fz)/i.test(`${lawStr} ${title}`)
+          ? "44-ФЗ"
+          : "";
+    const status = scalarText(rawStatus, ["name", "title", "label", "text"]);
+
+    const item: Item = {
+      id,
+      source,
+      title: title.slice(0, 320),
+      region,
+      law,
+      price: safePriceNum(rawPrice),
+      date: safeDateStr(rawDate),
+      end: safeDateStr(rawEnd),
+      url,
+      ...(status && status.length < 80 && !/^\d+$/.test(status) ? { status } : {}),
+    };
+    out.set(key(item), item);
+    return true;
+  };
+
+  const walk = (node: unknown, depth: number) => {
+    if (!node || depth > 5 || visited.has(node)) return;
+    if (Array.isArray(node)) {
+      if (node.length && typeof node[0] === "object" && node[0] !== null) {
+        for (const el of node.slice(0, 100)) {
+          if (el && typeof el === "object" && !Array.isArray(el)) {
+            if (!tryObject(el as Record<string, unknown>) && depth < 4) {
+              walk(el, depth + 1);
+            }
+          }
+        }
+      }
+      return;
+    }
+    if (typeof node === "object") {
+      visited.add(node);
+      for (const v of Object.values(node as Record<string, unknown>)) {
+        if (v && typeof v === "object") walk(v, depth + 1);
+      }
+    }
+  };
+
+  walk(payload, 0);
+  return [...out.values()];
+}
+
 export function classifyError(err: unknown): string {
   const msg = String(err ?? "");
   if (/timeout|timed out|AbortError/i.test(msg)) {
@@ -128,11 +370,12 @@ async function get(url: string, headers: Record<string, string> = {}) {
   return data;
 }
 
-async function browser(
+async function browserBatch(
   source: string,
-  url: string,
+  urls: string[],
   searchTerms: string[] = [],
-): Promise<{ rows: Item[]; note?: string; notFound?: boolean }> {
+  stopOnFirstRows = false,
+): Promise<{ rows: Item[]; note?: string; notFound?: boolean; pagesVisited: number }> {
   const yandex = findYandexBrowser();
   const b = await chromium.launch({
     executablePath: yandex,
@@ -142,6 +385,29 @@ async function browser(
       "--disable-blink-features=AutomationControlled",
     ],
   });
+  const collected = new Map<string, Item>();
+  let lastNote = "";
+  let allNotFound = urls.length > 0;
+  let pagesVisited = 0;
+  let activeUrl = urls[0] || "";
+  const captureJson =
+    source === "РТС-тендер" ||
+    source === "Росэлторг" ||
+    source === "ТЭК-Торг" ||
+    source === "ЭТП ГПБ" ||
+    source === "Сбербанк-АСТ";
+
+  const pendingJson: Promise<void>[] = [];
+  const allowedHostSuffix = (() => {
+    try {
+      const h = new URL(urls[0]).hostname.replace(/^www\./, "");
+      const parts = h.split(".");
+      return parts.length >= 2 ? parts.slice(-2).join(".") : h;
+    } catch {
+      return "";
+    }
+  })();
+
   try {
     const context = await b.newContext({
       locale: "ru-RU",
@@ -152,84 +418,157 @@ async function browser(
       Object.defineProperty(navigator, "webdriver", { get: () => undefined });
     });
     const page = await context.newPage();
-    const resp = await page.goto(url, {
-      timeout: 22000,
-      waitUntil: "domcontentloaded",
-    });
-    const status = resp?.status() ?? 0;
-    const initialTitle = await page.title().catch(() => "");
-    if (
-      status === 404 ||
-      /\b404\b|not found|страница не найдена/i.test(initialTitle)
-    ) {
-      return {
-        rows: [],
-        notFound: true,
-        note: `страница «${(initialTitle || `HTTP ${status}`).slice(0, 60)}» (${yandex ? "Яндекс Браузер" : "Chromium"})`,
-      };
+
+    if (captureJson) {
+      page.on("response", (res) => {
+        if (res.status() !== 200) return;
+        const ct = res.headers()["content-type"] || "";
+        if (!/json/i.test(ct)) return;
+        const rUrl = res.url();
+        if (
+          allowedHostSuffix &&
+          !rUrl.toLowerCase().includes(allowedHostSuffix.toLowerCase())
+        ) {
+          return;
+        }
+        if (
+          !/(?:search|procedure|purchase|tender|notice|lot|list|filter|query)/i.test(
+            rUrl,
+          )
+        ) {
+          return;
+        }
+        const pageUrlAtRequest = activeUrl || rUrl;
+        const task = res
+          .json()
+          .then((json) => {
+            for (const item of extractItemsFromJson(json, source, pageUrlAtRequest)) {
+              collected.set(key(item), item);
+            }
+          })
+          .catch(() => {
+            // Ignore non-JSON or aborted responses
+          });
+        pendingJson.push(task);
+      });
     }
 
-    const waitSel =
-      source === "ЕИС"
-        ? ".search-registry-entry-block"
-        : ".purch-reestr-tbl-div, .element-in-one-string, .es-el-name, table td a[href*='purchase' i], table td a[href*='auction' i], table td a[href*='trade' i], input[type='search'], #searchInput";
+    const flushJson = async () => {
+      if (!pendingJson.length) return;
+      const batch = pendingJson.splice(0, pendingJson.length);
+      await Promise.allSettled(batch);
+    };
 
-    await page.waitForSelector(waitSel, { timeout: 12000 }).catch(() => {});
-    if (source === "Сбербанк-АСТ") {
-      await page.waitForTimeout(1500);
-    }
-
-    const collected = new Map<string, Item>();
-    const collectHtml = (html: string) => {
-      for (const item of parse(html, source, page.url() || url)) {
+    const collectHtml = (html: string, fallbackUrl: string) => {
+      for (const item of parse(html, source, page.url() || fallbackUrl)) {
         collected.set(key(item), item);
       }
     };
 
-    const html = await page.content();
-    if (/captcha|я не робот|подозрительная активность/i.test(html)) {
-      throw Error("Площадка запросила CAPTCHA");
-    }
-    collectHtml(html);
+    const waitSel =
+      BROWSER_WAIT_SELECTORS[source] || "article, table td a[href], [class*='procedure']";
 
-    // On Sberbank-AST UTP try in-page search box for the user's primary keywords inside the same session
-    if (source === "Сбербанк-АСТ" && searchTerms.length) {
-      const searchSel =
-        'input[type="search"]:visible, input[placeholder*="наименован" i]:visible, input[placeholder*="поиск" i]:visible, #searchInput:visible, input[name*="search" i]:visible';
-      for (const term of searchTerms.slice(0, 3)) {
-        try {
-          const input = page.locator(searchSel).first();
-          if ((await input.count()) === 0) break;
-          await input.fill(term, { timeout: 4000 });
-          await input.press("Enter");
-          const findBtn = page
-            .locator('button:has-text("Найти"), input[type="submit"][value*="Найти" i], a:has-text("Найти")')
-            .first();
-          if ((await findBtn.count()) > 0) {
-            await findBtn.click({ timeout: 3000 }).catch(() => {});
+    for (const url of urls) {
+      activeUrl = url;
+      const beforeCount = collected.size;
+      const resp = await page.goto(url, {
+        timeout: 22000,
+        waitUntil: "domcontentloaded",
+      });
+      pagesVisited++;
+      const status = resp?.status() ?? 0;
+      const initialTitle = await page.title().catch(() => "");
+      if (
+        status === 404 ||
+        /\b404\b|not found|страница не найдена/i.test(initialTitle)
+      ) {
+        lastNote = `страница «${(initialTitle || `HTTP ${status}`).slice(0, 60)}» (${yandex ? "Яндекс Браузер" : "Chromium"})`;
+        continue;
+      }
+      allNotFound = false;
+
+      if (
+        status === 403 ||
+        /\b403\b|access denied|доступ запрещ/i.test(initialTitle)
+      ) {
+        await flushJson();
+        if (!collected.size) throw Error("HTTP 403");
+        break;
+      }
+
+      await page.waitForSelector(waitSel, { timeout: 12000 }).catch(() => {});
+      if (source !== "ЕИС") {
+        await page.waitForTimeout(1800);
+      }
+      await flushJson();
+
+      const html = await page.content();
+      if (/captcha|я не робот|подозрительная активность/i.test(html)) {
+        if (!collected.size) throw Error("Площадка запросила CAPTCHA");
+        break;
+      }
+      collectHtml(html, url);
+
+      // On Sberbank-AST UTP try in-page search box for the user's primary keywords inside the same session
+      if (source === "Сбербанк-АСТ" && searchTerms.length) {
+        const searchSel =
+          'input[type="search"]:visible, input[placeholder*="наименован" i]:visible, input[placeholder*="поиск" i]:visible, #searchInput:visible, input[name*="search" i]:visible';
+        for (const term of searchTerms.slice(0, 3)) {
+          try {
+            const input = page.locator(searchSel).first();
+            if ((await input.count()) === 0) break;
+            await input.fill(term, { timeout: 4000 });
+            const findBtn = page
+              .locator(
+                'button:has-text("Найти"):visible, input[type="submit"][value*="Найти" i]:visible, a:has-text("Найти"):visible',
+              )
+              .first();
+            // Trigger either button click OR Enter (never both) to avoid duplicate postback races
+            if ((await findBtn.count()) > 0) {
+              await findBtn.click({ timeout: 3000 }).catch(() => input.press("Enter"));
+            } else {
+              await input.press("Enter");
+            }
+            await page.waitForTimeout(2500);
+            await flushJson();
+            collectHtml(await page.content(), url);
+          } catch {
+            break;
           }
-          await page.waitForTimeout(2500);
-          collectHtml(await page.content());
-        } catch {
-          break;
         }
+      }
+
+      await flushJson();
+      if (collected.size === beforeCount) {
+        const title = await page.title().catch(() => initialTitle);
+        if (title) {
+          lastNote = `страница «${title.slice(0, 60)}» (${yandex ? "Яндекс Браузер" : "Chromium"})`;
+        }
+      } else if (stopOnFirstRows) {
+        lastNote = "";
+        break;
       }
     }
 
+    await flushJson();
     const rows = [...collected.values()];
-    if (!rows.length) {
-      const title = await page.title().catch(() => initialTitle);
-      return {
-        rows,
-        note: title
-          ? `страница «${title.slice(0, 60)}» (${yandex ? "Яндекс Браузер" : "Chromium"})`
-          : undefined,
-      };
-    }
-    return { rows };
+    return {
+      rows,
+      note: rows.length ? undefined : lastNote || undefined,
+      notFound: allNotFound && !rows.length,
+      pagesVisited,
+    };
   } finally {
     await b.close();
   }
+}
+
+async function browser(
+  source: string,
+  url: string,
+  searchTerms: string[] = [],
+): Promise<{ rows: Item[]; note?: string; notFound?: boolean }> {
+  return browserBatch(source, [url], searchTerms, true);
 }
 
 export function fromMos(data: string): Item[] {
@@ -373,158 +712,234 @@ export async function collect(
   }
   work.push(...(source === "Сбербанк-АСТ" ? [""] : queries));
 
+  const filterRows = (rows: Item[]) => {
+    for (const x of rows) {
+      if (match(x.title, s.exclude)) continue;
+      if (explicit && !match(x.title, s.words)) continue;
+      if (
+        s.categories.length &&
+        !s.categories.some((c) => match(x.title, s.groups[c] || c))
+      )
+        continue;
+      if (
+        !explicit &&
+        !s.categories.length &&
+        !match(
+          x.title,
+          Object.values(defaults.groups).slice(0, 3).join(","),
+        )
+      )
+        continue;
+      if (
+        s.regions.length &&
+        !s.regions.some((a) =>
+          matchRegion(
+            `${regionNameFromCode(x.region)} ${x.region} ${x.title}`,
+            a,
+          ),
+        )
+      )
+        continue;
+      items.set(key(x), x);
+    }
+  };
+
   try {
-    for (const term of work) {
-      for (let page = 1; page <= Math.min(s.pages, 5); page++) {
-        let rows: Item[] = [];
-        const q = encodeURIComponent(term);
-
-        if (source === "Портал поставщиков") {
-          const dto = {
-            filter: { nameLike: { contains: true, value: term.split(" ")[0] } },
-            take: 50,
-            skip: (page - 1) * 50,
-            withCount: true,
-            order: [{ field: "beginDate", desc: true }],
-          };
-          rows = fromMos(
-            await get(
-              "https://old.zakupki.mos.ru/api/Cssp/Purchase/Query?queryDto=" +
-                encodeURIComponent(JSON.stringify(dto)),
-            ),
-          );
-        } else if (source === "ГосПлан") {
-          if (done > 0 && !process.env.GOSPLAN_API_KEY) {
-            await new Promise((r) => setTimeout(r, 1500));
+    if (
+      source === "РТС-тендер" ||
+      source === "Росэлторг" ||
+      source === "ТЭК-Торг" ||
+      source === "ЭТП ГПБ"
+    ) {
+      const batchTerms = queries.slice(0, 4);
+      const maxPages = Math.min(Math.max(s.pages, 1), 2);
+      const targetUrls: string[] = [];
+      for (const term of batchTerms) {
+        const qp = encodeURIComponent(term);
+        for (let page = 1; page <= maxPages; page++) {
+          if (source === "РТС-тендер") {
+            targetUrls.push(
+              `https://www.rts-tender.ru/poisk/poisk-44-fz/?search=${qp}${page > 1 ? "&page=" + page : ""}`,
+            );
+            if (page === 1) {
+              targetUrls.push(
+                `https://www.rts-tender.ru/poisk/poisk-223-fz/?search=${qp}`,
+              );
+            }
+          } else if (source === "Росэлторг") {
+            targetUrls.push(
+              `https://www.roseltorg.ru/procedures/search?query_field=${qp}${page > 1 ? "&page=" + page : ""}`,
+            );
+          } else if (source === "ТЭК-Торг") {
+            targetUrls.push(
+              `https://www.tektorg.ru/procedures?q=${qp}${page > 1 ? "&page=" + page : ""}`,
+            );
+          } else if (source === "ЭТП ГПБ") {
+            targetUrls.push(
+              `https://etpgpb.ru/procedures/?search=${qp}${page > 1 ? "&page=" + page : ""}`,
+            );
           }
-          rows = await fetchGosplan(
-            term,
-            page,
-            source,
-            "44-ФЗ",
-            singleRegionCode,
-          );
-        } else {
-          const eisTerm =
-            singleRegionHint &&
-            !term.toLowerCase().includes(singleRegionHint.toLowerCase().slice(0, 5))
-              ? `${term} ${singleRegionHint}`
-              : term;
-          const rtExtQuery =
-            singleRegionHint &&
-            !term.toLowerCase().includes(singleRegionHint.toLowerCase().slice(0, 5))
-              ? `${term} ${singleRegionHint}`
-              : term;
-          const url =
-            source === "РосТендер"
-              ? base +
-                "/" +
-                (term.startsWith("category/")
-                  ? `${term}${page > 1 ? "?page=" + page : ""}`
-                  : `extsearch?keywords=${encodeURIComponent(rtExtQuery)}${page > 1 ? "&page=" + page : ""}`)
-              : source === "ЕИС"
-                ? `${base}?searchString=${encodeURIComponent(eisTerm)}&pageNumber=${page}&recordsPerPage=_50&af=on`
-                : source === "B2B-Center"
-                  ? `${base}?f_keyword=${q}&from=${(page - 1) * 20}`
-                  : base;
+        }
+      }
 
-          if (source === "Сбербанк-АСТ") {
-            const searchTerms =
-              explicit || s.categories.length
-                ? queries.slice(0, 3)
-                : ["кадастр", "геодез"];
-            let lastNote = "";
-            for (const candidateUrl of SBERBANK_URLS) {
-              const res = await browser(source, candidateUrl, searchTerms);
-              if (res.note) lastNote = res.note;
-              if (res.rows.length) {
-                rows = res.rows;
-                diagNote = "";
-                break;
-              }
-              if (!res.notFound) {
-                diagNote = lastNote;
-                break;
-              }
+      const fallbackUrls: string[] = [];
+      let httpError: unknown = null;
+      if (source !== "РТС-тендер") {
+        let httpBlocked = false;
+        for (const u of targetUrls) {
+          if (httpBlocked) {
+            fallbackUrls.push(u);
+            continue;
+          }
+          try {
+            const parsed = parse(await get(u), source, u);
+            if (parsed.length) {
+              raw += parsed.length;
+              done++;
+              filterRows(parsed);
+            } else {
+              fallbackUrls.push(u);
             }
-            if (!rows.length && lastNote) diagNote = lastNote;
-          } else {
-            let primaryError: unknown = null;
-            try {
-              rows = parse(await get(url), source, url);
-            } catch (e) {
-              primaryError = e;
-              if (source !== "ЕИС") throw e;
-            }
-            if (source === "ЕИС" && !rows.length) {
-              try {
-                const res = await browser(source, url);
-                rows = res.rows;
-                if (res.note) diagNote = res.note;
-                if (rows.length) primaryError = null;
-              } catch (browserErr) {
-                primaryError = browserErr;
-              }
-            }
-            if (
-              source === "ЕИС" &&
-              !rows.length &&
-              s.eisFallbackGosplan !== false
-            ) {
-              try {
-                rows = await fetchGosplan(
-                  term,
-                  page,
-                  "ЕИС",
-                  "44-ФЗ",
-                  singleRegionCode,
-                );
-                if (rows.length) {
-                  usedFallback = true;
-                  primaryError = null;
-                }
-              } catch (fallbackErr) {
-                throw primaryError || fallbackErr;
-              }
-            }
-            if (source === "ЕИС" && !rows.length && primaryError) {
-              throw primaryError;
+          } catch (e) {
+            httpError = e;
+            fallbackUrls.push(u);
+            // Stop waiting on remaining HTTP calls if the host is blocking/unreachable
+            if (/HTTP 403|HTTP 429|CAPTCHA|timeout|AbortError|ECONNREFUSED|ENOTFOUND|fetch failed|CERT_|SSL|TLS/i.test(String(e))) {
+              httpBlocked = true;
             }
           }
         }
+      } else {
+        fallbackUrls.push(...targetUrls);
+      }
 
-        raw += rows.length;
-        done++;
-        for (const x of rows) {
-          if (match(x.title, s.exclude)) continue;
-          if (explicit && !match(x.title, s.words)) continue;
-          if (
-            s.categories.length &&
-            !s.categories.some((c) => match(x.title, s.groups[c] || c))
-          )
-            continue;
-          if (
-            !explicit &&
-            !s.categories.length &&
-            !match(
-              x.title,
-              Object.values(defaults.groups).slice(0, 3).join(","),
-            )
-          )
-            continue;
-          if (
-            s.regions.length &&
-            !s.regions.some((a) =>
-              matchRegion(
-                `${regionNameFromCode(x.region)} ${x.region} ${x.title}`,
-                a,
+      if (fallbackUrls.length) {
+        try {
+          const res = await browserBatch(source, fallbackUrls, [], false);
+          raw += res.rows.length;
+          done += res.pagesVisited;
+          if (res.note) diagNote = res.note;
+          if (res.rows.length) httpError = null;
+          filterRows(res.rows);
+        } catch (browserErr) {
+          if (!raw) throw browserErr || httpError;
+          failed = classifyError(browserErr);
+        }
+      }
+      if (!raw && httpError) throw httpError;
+    } else {
+      for (const term of work) {
+        for (let page = 1; page <= Math.min(s.pages, 5); page++) {
+          let rows: Item[] = [];
+          const q = encodeURIComponent(term);
+
+          if (source === "Портал поставщиков") {
+            const dto = {
+              filter: { nameLike: { contains: true, value: term.split(" ")[0] } },
+              take: 50,
+              skip: (page - 1) * 50,
+              withCount: true,
+              order: [{ field: "beginDate", desc: true }],
+            };
+            rows = fromMos(
+              await get(
+                "https://old.zakupki.mos.ru/api/Cssp/Purchase/Query?queryDto=" +
+                  encodeURIComponent(JSON.stringify(dto)),
               ),
-            )
-          )
-            continue;
-          items.set(key(x), x);
+            );
+          } else if (source === "ГосПлан") {
+            if (done > 0 && !process.env.GOSPLAN_API_KEY) {
+              await new Promise((r) => setTimeout(r, 1500));
+            }
+            rows = await fetchGosplan(
+              term,
+              page,
+              source,
+              "44-ФЗ",
+              singleRegionCode,
+            );
+          } else {
+            const eisTerm =
+              singleRegionHint &&
+              !term.toLowerCase().includes(singleRegionHint.toLowerCase().slice(0, 5))
+                ? `${term} ${singleRegionHint}`
+                : term;
+            const rtExtQuery =
+              singleRegionHint &&
+              !term.toLowerCase().includes(singleRegionHint.toLowerCase().slice(0, 5))
+                ? `${term} ${singleRegionHint}`
+                : term;
+            const url =
+              source === "РосТендер"
+                ? base +
+                  "/" +
+                  (term.startsWith("category/")
+                    ? `${term}${page > 1 ? "?page=" + page : ""}`
+                    : `extsearch?keywords=${encodeURIComponent(rtExtQuery)}${page > 1 ? "&page=" + page : ""}`)
+                : source === "ЕИС"
+                  ? `${base}?searchString=${encodeURIComponent(eisTerm)}&pageNumber=${page}&recordsPerPage=_50&af=on`
+                  : source === "B2B-Center"
+                    ? `${base}?f_keyword=${q}&from=${(page - 1) * 20}`
+                    : base;
+
+            if (source === "Сбербанк-АСТ") {
+              const searchTerms =
+                explicit || s.categories.length
+                  ? queries.slice(0, 3)
+                  : ["кадастр", "геодез"];
+              const res = await browserBatch(source, SBERBANK_URLS, searchTerms, true);
+              rows = res.rows;
+              if (res.note) diagNote = res.note;
+            } else {
+              let primaryError: unknown = null;
+              try {
+                rows = parse(await get(url), source, url);
+              } catch (e) {
+                primaryError = e;
+                if (source !== "ЕИС") throw e;
+              }
+              if (source === "ЕИС" && !rows.length) {
+                try {
+                  const res = await browser(source, url);
+                  rows = res.rows;
+                  if (res.note) diagNote = res.note;
+                  if (rows.length) primaryError = null;
+                } catch (browserErr) {
+                  primaryError = browserErr;
+                }
+              }
+              if (
+                source === "ЕИС" &&
+                !rows.length &&
+                s.eisFallbackGosplan !== false
+              ) {
+                try {
+                  rows = await fetchGosplan(
+                    term,
+                    page,
+                    "ЕИС",
+                    "44-ФЗ",
+                    singleRegionCode,
+                  );
+                  if (rows.length) {
+                    usedFallback = true;
+                    primaryError = null;
+                  }
+                } catch (fallbackErr) {
+                  throw primaryError || fallbackErr;
+                }
+              }
+              if (source === "ЕИС" && !rows.length && primaryError) {
+                throw primaryError;
+              }
+            }
+          }
+
+          raw += rows.length;
+          done++;
+          filterRows(rows);
+          if (!rows.length || source === "Сбербанк-АСТ") break;
         }
-        if (!rows.length || source === "Сбербанк-АСТ") break;
       }
     }
   } catch (e) {

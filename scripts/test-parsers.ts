@@ -251,4 +251,184 @@ const gpTyumen = fromGosplan(
 );
 assert.equal(gpTyumen[0].region, "Тюменская область");
 
-console.log("ALL PARSER TESTS PASSED (6 sources + error diagnostics + regions)");
+// 9. Newly connected ETPs: RTS-tender, Roseltorg, TEK-Torg, ETP GPB + JSON interceptor extractor
+import { extractItemsFromJson } from "../src/collect.ts";
+
+const rtsHtml = `
+<article class="card-item">
+  <div class="card-item__number">№ 0167200003426001122</div>
+  <a class="card-item__title" href="https://zakupki.gov.ru/epz/order/notice/ea20/view/common-info.html?regNumber=0167200003426001122">Кадастровые работы в г. Тюмень (44-ФЗ)</a>
+  <div class="card-item__price">540 000 ₽</div>
+  <div class="card-item__status">Подача заявок</div>
+  <div>Размещено 20.12.2026 · Окончание 18.01.2027</div>
+</article>
+`;
+const rtsRows = parse(rtsHtml, "РТС-тендер", "https://www.rts-tender.ru/poisk/poisk-44-fz/");
+assert.equal(rtsRows.length, 1);
+assert.equal(rtsRows[0].id, "0167200003426001122");
+assert.equal(rtsRows[0].region, "Тюменская область");
+assert.equal(rtsRows[0].price, 540000);
+assert.equal(rtsRows[0].status, "Подача заявок");
+
+const rosHtml = `
+<div class="search-results__item">
+  <div class="search-results__lot">32600054321</div>
+  <a class="search-results__link" href="/procedure/32600054321"><span class="search-results__subject">Топографическая съемка земельных участков (223-ФЗ)</span></a>
+  <div class="search-results__customer">АО «Тюменьэнерго»</div>
+  <div class="search-results__sum">1 200 000,00 ₽</div>
+  <div class="search-results__status">Приём заявок</div>
+  <div class="search-results__time">21.12.2026 — 19.01.2027</div>
+</div>
+`;
+const rosRows = parse(rosHtml, "Росэлторг", "https://www.roseltorg.ru/procedures/search");
+assert.equal(rosRows.length, 1);
+assert.equal(rosRows[0].id, "32600054321");
+assert.equal(rosRows[0].law, "223-ФЗ");
+assert.equal(rosRows[0].region, "Тюменская область");
+assert.equal(rosRows[0].price, 1200000);
+
+const tekHtml = `
+<div class="section-procurement__item">
+  <div class="section-procurement__item-numbers">РН26004567</div>
+  <a class="section-procurement__item-title" href="/procedures/rn26004567">Инженерно-геодезические изыскания на месторождении</a>
+  <div class="section-procurement__item-region">Тюменская область</div>
+  <div class="section-procurement__item-price">2 450 000 ₽</div>
+  <div class="section-procurement__item-status">Подача заявок</div>
+  <div class="section-procurement__item-dateFrom">22.12.2026</div>
+  <div class="section-procurement__item-dateTo">25.01.2027</div>
+</div>
+`;
+const tekRows = parse(tekHtml, "ТЭК-Торг", "https://www.tektorg.ru/procedures");
+assert.equal(tekRows.length, 1);
+assert.equal(tekRows[0].id, "РН26004567");
+assert.equal(tekRows[0].region, "Тюменская область");
+assert.equal(tekRows[0].price, 2450000);
+assert.equal(tekRows[0].end, "2027-01-25");
+
+const gpbHtml = `
+<div class="procedure__card">
+  <div class="procedure__number">GP889900</div>
+  <a class="procedure__title" href="/procedures/GP889900">Межевание и подготовка технических планов (223-ФЗ)</a>
+  <div class="procedure__customer">ООО «Газпром трансгаз» г. Тобольск</div>
+  <div class="procedure__price">780 000 ₽</div>
+  <div class="procedure__status">Подача заявок</div>
+  <div>23.12.2026 — 20.01.2027</div>
+</div>
+`;
+const gpbRows = parse(gpbHtml, "ЭТП ГПБ", "https://etpgpb.ru/procedures/");
+assert.equal(gpbRows.length, 1);
+assert.equal(gpbRows[0].id, "GP889900");
+assert.equal(gpbRows[0].region, "Тюменская область");
+assert.equal(gpbRows[0].price, 780000);
+
+// Generic JSON extractor test (for SPA XHR interception)
+const jsonExtracted = extractItemsFromJson(
+  {
+    data: {
+      items: [
+        {
+          regNumber: "0167200003426009876",
+          purchaseName: "Выполнение кадастровых работ для нужд района",
+          maxPrice: 315000,
+          region: "72",
+          publishDate: "2026-12-20T08:00:00Z",
+          endDate: "2027-01-15T12:00:00Z",
+          statusName: "Подача заявок",
+          fz: "44-ФЗ",
+          url: "/procedures/0167200003426009876",
+        },
+      ],
+    },
+  },
+  "ЭТП ГПБ",
+  "https://etpgpb.ru/procedures/",
+);
+assert.equal(jsonExtracted.length, 1);
+assert.equal(jsonExtracted[0].id, "0167200003426009876");
+assert.equal(jsonExtracted[0].region, "Тюменская область");
+assert.equal(jsonExtracted[0].price, 315000);
+assert.equal(jsonExtracted[0].url, "https://etpgpb.ru/procedures/0167200003426009876");
+
+// Generic link-based fallback test (when SPA uses hashed CSS classes)
+const hashedHtml = `
+<div class="css-1ab2c3">
+  <a href="/procedures/77665544">Выполнение топографической съемки территории в г. Ишим</a>
+  <span>44-ФЗ · 190 000 ₽ · 21.12.2026 · до 12.01.2027 · Подача заявок</span>
+</div>
+`;
+const hashedRows = parse(hashedHtml, "ТЭК-Торг", "https://www.tektorg.ru/procedures");
+assert.equal(hashedRows.length, 1);
+assert.equal(hashedRows[0].id, "77665544");
+assert.equal(hashedRows[0].region, "Тюменская область");
+assert.equal(hashedRows[0].price, 190000);
+
+// 10. Regression tests from parser audit
+// 10a. Nested child elements with __item-* must not duplicate cards
+const nestedRosHtml = `
+<div class="search-results__item">
+  <div class="search-results__item-header">
+    <a class="search-results__link" href="/procedure/32600099999"><span class="search-results__subject">Кадастровые работы по уточнению границ</span></a>
+  </div>
+  <div class="search-results__item-body">
+    <div class="search-results__lot">32600099999</div>
+    <div class="search-results__sum">450\u00a0000,00 ₽</div>
+  </div>
+</div>
+`;
+const nestedRosRows = parse(nestedRosHtml, "Росэлторг", "https://www.roseltorg.ru/procedures/search");
+assert.equal(nestedRosRows.length, 1, "Nested Roseltorg sub-elements must not duplicate");
+assert.equal(nestedRosRows[0].price, 450000);
+
+// 10b. Generic link fallback must ignore /procedures/actual and /news/... links
+const navLinksHtml = `
+<div>
+  <a href="/procedures/actual">Посмотреть все актуальные закупки площадки</a>
+  <a href="/news/2026-update">Обновление регламента электронной площадки</a>
+</div>
+`;
+assert.equal(
+  parse(navLinksHtml, "ЭТП ГПБ", "https://etpgpb.ru/procedures/").length,
+  0,
+  "Generic fallback must ignore navigation and news links",
+);
+
+// 10c. extractItemsFromJson must unwrap nested objects, recognize bare law="223", and skip news items
+const mixedJson = extractItemsFromJson(
+  {
+    news: [{ id: "101", name: "Новости площадки о новых тарифах", url: "/news/101" }],
+    items: [
+      {
+        id: "32600077777",
+        title: "Инженерные изыскания и топосъемка объекта",
+        price: { value: "620\u00a0500,00" },
+        region: { code: "72", name: "Тюменская область" },
+        status: { name: "Подача заявок" },
+        law: "223",
+        url: "/procedures/32600077777",
+      },
+    ],
+  },
+  "ТЭК-Торг",
+  "https://www.tektorg.ru/procedures",
+);
+assert.equal(mixedJson.length, 1, "JSON extractor must skip news and parse nested procedure objects");
+assert.equal(mixedJson[0].price, 620500);
+assert.equal(mixedJson[0].region, "Тюменская область");
+assert.equal(mixedJson[0].status, "Подача заявок");
+assert.equal(mixedJson[0].law, "223-ФЗ");
+
+// 10d. NBSP price on B2B-Center and prefix "44-ФЗ" before price
+const b2bNbsp = `
+<div class="panel-procedure">
+  <a class="panel-procedure__number-link" href="/market/procedure/7654321">№ 7654321</a>
+  <div class="panel-procedure__dscr-main">Кадастровая съемка участка</div>
+  <div class="panel-procedure__status">Подача заявок</div>
+  <span class="cds-font-weight-bold cds-mr-xs">Тюменская область</span>
+  <div>44-ФЗ · 1\u00a0250\u00a0000 ₽ · до 18.01.2027</div>
+</div>
+`;
+const b2bNbspRows = parse(b2bNbsp, "B2B-Center", "https://www.b2b-center.ru/market/");
+assert.equal(b2bNbspRows.length, 1);
+assert.equal(b2bNbspRows[0].price, 1250000);
+
+console.log("ALL PARSER TESTS PASSED (10 sources + JSON interceptor + fallback + audit regressions)");
