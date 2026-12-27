@@ -71,11 +71,11 @@ export const platformCatalog: PlatformInfo[] = [
   },
   {
     name: "Сбербанк-АСТ",
-    host: "www.sberbank-ast.ru/purchaseList.aspx",
+    host: "utp.sberbank-ast.ru/Main/List/UnitedPurchaseListNew",
     category: "Автосбор",
     mode: "auto",
-    access: "ASP.NET-таблица, нужен Playwright / Яндекс Браузер на ПК в РФ",
-    search: () => "https://www.sberbank-ast.ru/purchaseList.aspx",
+    access: "УТП Сбербанк-АСТ: Playwright / Яндекс Браузер на ПК в РФ (резерв по зеркалам реестра)",
+    search: () => "https://utp.sberbank-ast.ru/Main/List/UnitedPurchaseListNew",
   },
   {
     name: "ГосПлан",

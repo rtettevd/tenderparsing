@@ -57,6 +57,12 @@ const GOSPLAN_STAGES: Record<string, string> = {
   "4": "Отменено",
 };
 
+const SBERBANK_URLS = [
+  "https://utp.sberbank-ast.ru/Main/List/UnitedPurchaseListNew",
+  "https://utp.sberbank-ast.ru/Trade/List/PurchaseList",
+  "https://utp.sberbank-ast.ru/AP/NBT/PurchaseList/0/0/0/0",
+];
+
 export function classifyError(err: unknown): string {
   const msg = String(err ?? "");
   if (/timeout|timed out|AbortError/i.test(msg)) {
@@ -125,12 +131,16 @@ async function get(url: string, headers: Record<string, string> = {}) {
 async function browser(
   source: string,
   url: string,
-): Promise<{ rows: Item[]; note?: string }> {
+  searchTerms: string[] = [],
+): Promise<{ rows: Item[]; note?: string; notFound?: boolean }> {
   const yandex = findYandexBrowser();
   const b = await chromium.launch({
     executablePath: yandex,
     timeout: 15000,
-    args: ["--ignore-certificate-errors"],
+    args: [
+      "--ignore-certificate-errors",
+      "--disable-blink-features=AutomationControlled",
+    ],
   });
   try {
     const context = await b.newContext({
@@ -138,26 +148,77 @@ async function browser(
       userAgent: USER_AGENT,
       ignoreHTTPSErrors: true,
     });
+    await context.addInitScript(() => {
+      Object.defineProperty(navigator, "webdriver", { get: () => undefined });
+    });
     const page = await context.newPage();
-    await page.goto(url, { timeout: 22000, waitUntil: "domcontentloaded" });
-    await page
-      .waitForSelector(
-        source === "ЕИС"
-          ? ".search-registry-entry-block"
-          : ".purch-reestr-tbl-div, .element-in-one-string, .es-el-name, table td a[href*='purchase' i], table td a[href*='auction' i], table td a[href*='trade' i]",
-        { timeout: 12000 },
-      )
-      .catch(() => {});
+    const resp = await page.goto(url, {
+      timeout: 22000,
+      waitUntil: "domcontentloaded",
+    });
+    const status = resp?.status() ?? 0;
+    const initialTitle = await page.title().catch(() => "");
+    if (
+      status === 404 ||
+      /\b404\b|not found|страница не найдена/i.test(initialTitle)
+    ) {
+      return {
+        rows: [],
+        notFound: true,
+        note: `страница «${(initialTitle || `HTTP ${status}`).slice(0, 60)}» (${yandex ? "Яндекс Браузер" : "Chromium"})`,
+      };
+    }
+
+    const waitSel =
+      source === "ЕИС"
+        ? ".search-registry-entry-block"
+        : ".purch-reestr-tbl-div, .element-in-one-string, .es-el-name, table td a[href*='purchase' i], table td a[href*='auction' i], table td a[href*='trade' i], input[type='search'], #searchInput";
+
+    await page.waitForSelector(waitSel, { timeout: 12000 }).catch(() => {});
     if (source === "Сбербанк-АСТ") {
       await page.waitForTimeout(1500);
     }
+
+    const collected = new Map<string, Item>();
+    const collectHtml = (html: string) => {
+      for (const item of parse(html, source, page.url() || url)) {
+        collected.set(key(item), item);
+      }
+    };
+
     const html = await page.content();
     if (/captcha|я не робот|подозрительная активность/i.test(html)) {
       throw Error("Площадка запросила CAPTCHA");
     }
-    const rows = parse(html, source, url);
+    collectHtml(html);
+
+    // On Sberbank-AST UTP try in-page search box for the user's primary keywords inside the same session
+    if (source === "Сбербанк-АСТ" && searchTerms.length) {
+      const searchSel =
+        'input[type="search"]:visible, input[placeholder*="наименован" i]:visible, input[placeholder*="поиск" i]:visible, #searchInput:visible, input[name*="search" i]:visible';
+      for (const term of searchTerms.slice(0, 3)) {
+        try {
+          const input = page.locator(searchSel).first();
+          if ((await input.count()) === 0) break;
+          await input.fill(term, { timeout: 4000 });
+          await input.press("Enter");
+          const findBtn = page
+            .locator('button:has-text("Найти"), input[type="submit"][value*="Найти" i], a:has-text("Найти")')
+            .first();
+          if ((await findBtn.count()) > 0) {
+            await findBtn.click({ timeout: 3000 }).catch(() => {});
+          }
+          await page.waitForTimeout(2500);
+          collectHtml(await page.content());
+        } catch {
+          break;
+        }
+      }
+    }
+
+    const rows = [...collected.values()];
     if (!rows.length) {
-      const title = await page.title().catch(() => "");
+      const title = await page.title().catch(() => initialTitle);
       return {
         rows,
         note: title
@@ -368,9 +429,25 @@ export async function collect(
                   : base;
 
           if (source === "Сбербанк-АСТ") {
-            const res = await browser(source, url);
-            rows = res.rows;
-            if (res.note) diagNote = res.note;
+            const searchTerms =
+              explicit || s.categories.length
+                ? queries.slice(0, 3)
+                : ["кадастр", "геодез"];
+            let lastNote = "";
+            for (const candidateUrl of SBERBANK_URLS) {
+              const res = await browser(source, candidateUrl, searchTerms);
+              if (res.note) lastNote = res.note;
+              if (res.rows.length) {
+                rows = res.rows;
+                diagNote = "";
+                break;
+              }
+              if (!res.notFound) {
+                diagNote = lastNote;
+                break;
+              }
+            }
+            if (!rows.length && lastNote) diagNote = lastNote;
           } else {
             let primaryError: unknown = null;
             try {

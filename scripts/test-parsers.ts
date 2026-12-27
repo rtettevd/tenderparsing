@@ -88,7 +88,7 @@ const sberHtml = `
 const sberRows = parse(
   sberHtml,
   "Сбербанк-АСТ",
-  "https://www.sberbank-ast.ru/purchaseList.aspx",
+  "https://utp.sberbank-ast.ru/Main/List/UnitedPurchaseListNew",
 );
 assert.equal(sberRows.length, 2, "Sberbank-AST should parse 2 rows");
 assert.equal(sberRows[0].id, "998877665544332211");
@@ -102,27 +102,26 @@ assert.equal(sberRows[1].id, "77441122");
 assert.equal(sberRows[1].status, "Закупка завершена");
 assert.equal(stageTone(sberRows[1].status), "closed");
 
-// 2b. Sberbank-AST modern div-card layout (.purch-reestr-tbl-div)
+// 2b. Sberbank-AST modern div-card layout (.purch-reestr-tbl-div) with SBR code & inferred region
 const sberDivHtml = `
 <div class="purch-reestr-tbl-div">
-  <div class="es-el-code-term">0173100000126000456</div>
-  <div class="es-el-name"><a href="/purchase/card/0173100000126000456">Инженерно-геодезические изыскания (223-ФЗ)</a></div>
+  <div class="es-el-code-term">SBR012-2600004567</div>
+  <div class="es-el-name"><a href="/Trade/NBT/PurchaseView/123456">Инженерно-геодезические изыскания г. Тюмень (223-ФЗ)</a></div>
   <div class="es-el-amount">875 000,00 ₽</div>
   <div class="es-el-status">Подача заявок</div>
-  <div class="es-el-region">Свердловская область</div>
   <div class="es-el-date">24.12.2026 — 19.01.2027</div>
 </div>
 `;
 const sberDivRows = parse(
   sberDivHtml,
   "Сбербанк-АСТ",
-  "https://www.sberbank-ast.ru/purchaseList.aspx",
+  "https://utp.sberbank-ast.ru/Trade/List/PurchaseList",
 );
 assert.equal(sberDivRows.length, 1, "Sberbank-AST div layout should parse 1 card");
-assert.equal(sberDivRows[0].id, "0173100000126000456");
+assert.equal(sberDivRows[0].id, "SBR012-2600004567");
 assert.equal(sberDivRows[0].status, "Подача заявок");
 assert.equal(sberDivRows[0].price, 875000);
-assert.equal(sberDivRows[0].region, "Свердловская область");
+assert.equal(sberDivRows[0].region, "Тюменская область");
 assert.equal(sberDivRows[0].date, "2026-12-24");
 assert.equal(sberDivRows[0].end, "2027-01-19");
 

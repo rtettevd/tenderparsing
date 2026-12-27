@@ -67,11 +67,12 @@ export function parse(html: string, source: string, url: string): Item[] {
       const codeText =
         text(".es-el-code-term, .es-el-code, .es-el-number") || fullText;
       const id =
+        codeText.match(/\bSBR\d{2,4}-\d{5,15}\b/i)?.[0] ||
         codeText.match(/\b\d{11,20}\b/)?.[0] ||
         href.match(
-          /(?:purchase|auction|trade|card|id|regNumber)[=/_-]?(\d{6,20})/i,
+          /(?:purchaseView|purchase|auction|trade|card|id|regNumber)[=/_-]?(\d{6,20})/i,
         )?.[1] ||
-        codeText.match(/\b(?:SBA|UTP|AST)[-\s]?\d{5,15}\b/i)?.[0] ||
+        codeText.match(/\b(?:SBA|UTP|AST|SBR)[-\s]?\d{5,15}\b/i)?.[0] ||
         "";
 
       const title =
@@ -88,12 +89,14 @@ export function parse(html: string, source: string, url: string): Item[] {
         fullText.match(STATUS_RE)?.[0] ||
         "";
 
-      const region =
+      const explicitRegion =
         text(".es-el-region, .es-el-place") ||
         fullText
           .split(/[|\n]/)
           .find((part) => part.length < 80 && REGION_RE.test(part)) ||
         "";
+      const region =
+        explicitRegion || inferRegion(`${title} ${fullText}`);
 
       const law = fullText.match(/(223|44)-ФЗ/i)?.[0]?.toUpperCase() || "";
       const dates = fullText.match(/\d\d\.\d\d\.\d{4}/g) || [];
@@ -246,11 +249,12 @@ export function parse(html: string, source: string, url: string): Item[] {
         ) || link('a[href]:not([href^="#"]):not([href^="javascript:"])');
 
       id =
+        joined.match(/\bSBR\d{2,4}-\d{5,15}\b/i)?.[0] ||
         joined.match(/\b\d{11,20}\b/)?.[0] ||
         href.match(
-          /(?:purchase|auction|trade|card|id|regNumber)[=/_-]?(\d{6,20})/i,
+          /(?:purchaseView|purchase|auction|trade|card|id|regNumber)[=/_-]?(\d{6,20})/i,
         )?.[1] ||
-        joined.match(/\b(?:SBA|UTP|AST)[-\s]?\d{5,15}\b/i)?.[0] ||
+        joined.match(/\b(?:SBA|UTP|AST|SBR)[-\s]?\d{5,15}\b/i)?.[0] ||
         "";
 
       const statusCell = cells.find((c) => c.length < 64 && STATUS_RE.test(c));
@@ -289,7 +293,7 @@ export function parse(html: string, source: string, url: string): Item[] {
       law = joined.match(/(223|44)-ФЗ/i)?.[0]?.toUpperCase() || "";
       region =
         cells.find((c) => c.length < 70 && c !== title && REGION_RE.test(c)) ||
-        "";
+        inferRegion(`${title} ${joined}`);
     }
 
     const fullUrl = safeUrl(href, url);
