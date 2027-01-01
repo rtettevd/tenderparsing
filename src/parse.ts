@@ -498,6 +498,10 @@ export function parse(html: string, source: string, url: string): Item[] {
     const fullUrl = safeUrl(href, url);
     if (!id || title.length < 5 || !fullUrl) return;
 
+    const okpd2 =
+      clean(r.text()).match(/ОКПД\s*2?[:\s№-]*(\d{2}(?:\.\d{1,3}){1,3})/i)?.[1] ||
+      "";
+
     rows.push({
       id: clean(id),
       source,
@@ -509,6 +513,7 @@ export function parse(html: string, source: string, url: string): Item[] {
       end: date(end),
       url: fullUrl,
       ...(status ? { status: clean(status) } : {}),
+      ...(okpd2 ? { okpd2 } : {}),
     });
   });
 

@@ -9,6 +9,31 @@ export type Item = {
   date: string;
   url: string;
   status?: string;
+  okpd2?: string;
+};
+
+export type SearchMode = "okpd2" | "keywords";
+
+export const okpd2Presets: { code: string; label: string }[] = [
+  { code: "71.12.35.110", label: "Кадастровая деятельность" },
+  { code: "71.12.34.190", label: "Геодезические работы и топосъёмка" },
+  { code: "71.12.34.120", label: "Геодезические и нивелирные сети" },
+  { code: "71.12.35", label: "Картография и кадастр (раздел)" },
+  { code: "71.12.3", label: "Геология, геофизика и изыскания (раздел)" },
+  { code: "71.12.1", label: "Инженерные изыскания и проектирование" },
+];
+
+export const parseOkpd2 = (s: string): string[] => {
+  const matches = (s || "").match(/\d{2}(?:\.\d{1,3}){0,3}/g) || [];
+  return [...new Set(matches.filter((c) => c.length >= 2))];
+};
+
+export const matchOkpd2 = (itemCode: string | undefined, codes: string): boolean => {
+  const wanted = parseOkpd2(codes);
+  if (!wanted.length) return true;
+  if (!itemCode) return false;
+  const hay = parseOkpd2(itemCode);
+  return wanted.some((w) => hay.some((h) => h === w || h.startsWith(w)));
 };
 
 export const workStatusList = [
@@ -262,6 +287,8 @@ export const defaults = {
   regions: [] as string[],
   categories: [] as string[],
   enabled: automatic,
+  searchMode: "okpd2" as SearchMode,
+  okpd2: "71.12.35.110, 71.12.34.190",
   words: "",
   exclude: "",
   time: "09:00",

@@ -115,6 +115,15 @@ export async function saveItems(items: Item[]): Promise<void> {
   await persist(store);
 }
 
+export async function clearEntries(): Promise<void> {
+  const store = await ensureStore();
+  store.entries = {};
+  delete store.state.at;
+  delete store.state.logs;
+  delete store.state.seed;
+  await persist(store);
+}
+
 export async function tryAcquireLock(ttlMs = 900000): Promise<boolean> {
   const store = await ensureStore();
   const now = Date.now();

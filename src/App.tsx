@@ -41,6 +41,8 @@ import {
   automatic,
   platformCatalog,
   workStatusList,
+  okpd2Presets,
+  parseOkpd2,
   stageTone,
   workTone,
   match,
@@ -50,6 +52,7 @@ import {
   type Log,
   type WorkStatus,
   type PlatformCategory,
+  type SearchMode,
 } from "./model";
 import {
   regions,
@@ -57,7 +60,6 @@ import {
   matchRegion,
   regionNameFromCode,
 } from "./regions";
-import snapshot from "./snapshot.json";
 const nav = [
   "Поиск тендеров",
   "Избранное",
@@ -99,6 +101,13 @@ const money = (x: Item) =>
   x.price ? x.price.toLocaleString("ru") + " ₽" : "Цена не указана";
 const toggle = (a: string[], v: string) =>
   a.includes(v) ? a.filter((s) => s !== v) : [...a, v];
+const toggleOkpd = (current: string, code: string) => {
+  const list = parseOkpd2(current);
+  const next = list.includes(code)
+    ? list.filter((c) => c !== code)
+    : [...list, code];
+  return next.join(", ");
+};
 const cats = (s: Settings, x: Item) =>
   Object.keys(s.groups).filter((c) => match(x.title, s.groups[c]));
 const weight = (x: Item) =>
@@ -148,15 +157,18 @@ export default function Home() {
     [workMap, WM] = useState<Record<string, WorkStatus>>({}),
     [workFilter, WF] = useState<string>(""),
     [platformCat, PC] = useState<PlatformCategory | "Все">("Все"),
-    [items, I] = useState<Item[]>(snapshot.items),
-    [at, U] = useState(snapshot.at),
+    [items, I] = useState<Item[]>([]),
+    [at, U] = useState(""),
     [cfg, C] = useState(defaults),
     [draft, H] = useState(defaults),
+    [searchMode, SM] = useState<SearchMode>(defaults.searchMode),
+    [okpdInput, OI] = useState(defaults.okpd2),
+    [confirmClear, CC] = useState(false),
     [logs, J] = useState<Log[]>([]),
     [busy, B] = useState(false),
     [msg, N] = useState(""),
     [ready, R] = useState(false),
-    [today, Y] = useState(snapshot.at.slice(0, 10)),
+    [today, Y] = useState(() => new Date().toLocaleDateString("sv-SE")),
     [reg, G] = useState<string[]>([]),
     [cat, K] = useState<string[]>([]),
     [src, P] = useState<string[]>([]),
@@ -180,8 +192,11 @@ export default function Home() {
         WM(d.workStatuses);
       }
       if (first) {
-        C({ ...defaults, ...(d.settings || {}) });
-        H({ ...defaults, ...(d.settings || {}) });
+        const merged = { ...defaults, ...(d.settings || {}) };
+        C(merged);
+        H(merged);
+        SM(merged.searchMode === "keywords" ? "keywords" : "okpd2");
+        OI(merged.okpd2 ?? defaults.okpd2);
         A(d.favorites || []);
         R(true);
       }
@@ -222,6 +237,7 @@ export default function Home() {
     V(i);
     D(false);
     M("");
+    CC(false);
     H(cfg);
     if (i < 2) reset();
   }
@@ -248,23 +264,45 @@ export default function Home() {
       await send("settings", next);
       C(next);
       H(next);
+      SM(next.searchMode === "keywords" ? "keywords" : "okpd2");
+      OI(next.okpd2);
       N("Настройки сохранены");
     } catch {
       N("Ошибка сохранения");
     }
   }
+  async function clearDatabase() {
+    if (!confirmClear) {
+      CC(true);
+      return;
+    }
+    try {
+      await send("clear");
+      CC(false);
+      await load();
+      N("База очищена");
+    } catch {
+      N("Не удалось очистить базу");
+    }
+  }
   async function run(test?: string) {
     if (busy) return;
-    const settings = {
+    const settings: Settings = {
       ...cfg,
+      searchMode,
+      okpd2: okpdInput.trim() || cfg.okpd2,
       regions: reg.length ? reg : cfg.regions,
       categories: cat.length ? cat : cfg.categories,
       enabled: src.length ? src : cfg.enabled,
-      words: q.trim() || cfg.words,
+      words: searchMode === "keywords" ? q.trim() || cfg.words : cfg.words,
       exclude: [cfg.exclude, exclude].join(","),
     };
     if (!test && !settings.enabled.length) {
       N("Включите хотя бы одну площадку");
+      return;
+    }
+    if (!test && searchMode === "okpd2" && !parseOkpd2(settings.okpd2).length) {
+      N("Укажите хотя бы один код ОКПД2 или переключитесь на ключевые слова");
       return;
     }
     B(true);
@@ -319,7 +357,14 @@ export default function Home() {
                 : workMap[key(x)] === workFilter)) &&
             (!q.trim() ||
               match(
-                [x.title, x.id, x.region, x.source, x.status || ""].join(" "),
+                [
+                  x.title,
+                  x.id,
+                  x.okpd2 || "",
+                  x.region,
+                  x.source,
+                  x.status || "",
+                ].join(" "),
                 q,
               )) &&
             (!reg.length ||
@@ -378,6 +423,7 @@ export default function Home() {
     const data = [
       [
         "Номер",
+        "ОКПД2",
         "Название",
         "Руб.",
         "Регион",
@@ -391,6 +437,7 @@ export default function Home() {
       ],
       ...filtered.map((x) => [
         x.id,
+        x.okpd2 || "",
         x.title,
         x.price,
         x.region,
@@ -514,6 +561,7 @@ export default function Home() {
           </span>
           {x.law && <span className="law">{x.law}</span>}
           <span className="tnum">№ {x.id}</span>
+          {x.okpd2 && <span className="tnum">ОКПД2 {x.okpd2}</span>}
           {x.status && (
             <span className={"status-text " + platformStatusTone}>
               · {x.status}
@@ -600,8 +648,14 @@ export default function Home() {
               {view === 0 && (
                 <div className="updated">
                   <Clock3 />
-                  Последнее обновление:{" "}
-                  <span suppressHydrationWarning>{stamp(at)}</span>
+                  {at ? (
+                    <>
+                      Последнее обновление:{" "}
+                      <span suppressHydrationWarning>{stamp(at)}</span>
+                    </>
+                  ) : (
+                    "Запусков ещё не было"
+                  )}
                 </div>
               )}
             </div>
@@ -623,11 +677,80 @@ export default function Home() {
           {view < 2 && (
             <>
               <section className="panel filters">
+                <div className="mode-bar">
+                  <div
+                    className="work-filter"
+                    role="tablist"
+                    aria-label="Режим поиска"
+                  >
+                    <button
+                      className={
+                        "seg " + (searchMode === "okpd2" ? "on" : "")
+                      }
+                      onClick={() => SM("okpd2")}
+                    >
+                      По ОКПД2
+                    </button>
+                    <button
+                      className={
+                        "seg " + (searchMode === "keywords" ? "on" : "")
+                      }
+                      onClick={() => SM("keywords")}
+                    >
+                      По ключевым словам
+                    </button>
+                  </div>
+                  <span className="mode-hint">
+                    {searchMode === "okpd2"
+                      ? "Запуск ищет строго по кодам ОКПД2 (без шума от ключевых слов)"
+                      : "Запуск ищет по ключевым словам из строки ниже или профиля"}
+                  </span>
+                </div>
+                {searchMode === "okpd2" && (
+                  <div className="okpd-box">
+                    <label className="query">
+                      <Tags />
+                      <input
+                        aria-label="Коды ОКПД2"
+                        placeholder="Коды ОКПД2 через запятую, например: 71.12.35.110, 71.12.34.190"
+                        value={okpdInput}
+                        onChange={(e) => OI(e.target.value)}
+                      />
+                      {okpdInput && (
+                        <button onClick={() => OI("")}>
+                          <X />
+                        </button>
+                      )}
+                    </label>
+                    <div className="okpd-presets">
+                      {okpd2Presets.map((p) => {
+                        const activeCode = parseOkpd2(okpdInput).includes(
+                          p.code,
+                        );
+                        return (
+                          <button
+                            key={p.code}
+                            type="button"
+                            className={"seg " + (activeCode ? "on" : "")}
+                            title={p.label}
+                            onClick={() => OI(toggleOkpd(okpdInput, p.code))}
+                          >
+                            {p.code} · {p.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
                 <div className="row">
                   <label className="query">
                     <Search />
                     <input
-                      placeholder="Поиск по названию, номеру или ключевым словам"
+                      placeholder={
+                        searchMode === "okpd2"
+                          ? "Локальный фильтр по названию, номеру или ОКПД2"
+                          : "Поиск по названию, номеру или ключевым словам"
+                      }
                       value={q}
                       onChange={(e) => Q(e.target.value)}
                     />
@@ -734,16 +857,35 @@ export default function Home() {
                   <h2>
                     {view === 1 && !fav.length
                       ? "В избранном пока пусто"
-                      : "Совпадений не найдено"}
+                      : view === 0 && !items.length && !has
+                        ? "Данных пока нет"
+                        : "Совпадений не найдено"}
                   </h2>
                   <p>
                     {view === 1 && !fav.length
                       ? "Нажмите звезду на карточке тендера."
-                      : "Измените фильтры или запустите поиск по площадкам."}
+                      : view === 0 && !items.length && !has
+                        ? "Укажите коды ОКПД2 или ключевые слова, при необходимости выберите регион и нажмите «Запустить поиск»."
+                        : "Измените фильтры или запустите поиск по площадкам."}
                   </p>
-                  <button className="control" onClick={() => go(0)}>
-                    К поиску
-                  </button>
+                  {view === 0 && !items.length && !has ? (
+                    <button
+                      className="primary"
+                      onClick={() => run()}
+                      disabled={busy || !ready}
+                    >
+                      {busy ? (
+                        <LoaderCircle className="spin" />
+                      ) : (
+                        <Play fill="currentColor" />
+                      )}
+                      {busy ? "Идёт поиск…" : "Запустить поиск"}
+                    </button>
+                  ) : (
+                    <button className="control" onClick={() => go(0)}>
+                      К поиску
+                    </button>
+                  )}
                 </section>
               )}
               {limit < filtered.length && (
@@ -756,12 +898,7 @@ export default function Home() {
           {view === 2 && (
             <section className="panel block">
               <h2>Журнал сбора</h2>
-              {!logs.length && (
-                <p>
-                  Запусков на этом компьютере пока не было. Начальная подборка —
-                  снимок РосТендера от {stamp(snapshot.at)}.
-                </p>
-              )}
+              {!logs.length && <p>Запусков на этом компьютере пока не было.</p>}
               {logs.map((l, i) => (
                 <div key={i} className="line">
                   <div>
@@ -778,9 +915,12 @@ export default function Home() {
             </section>
           )}
           {view === 3 && (() => {
-            const sampleWord = (q.trim() || cfg.words || "кадастр")
-              .split(/[,;\n]/)[0]
-              .trim();
+            const sampleWord =
+              searchMode === "okpd2"
+                ? parseOkpd2(okpdInput || cfg.okpd2)[0] || "71.12.35.110"
+                : (q.trim() || cfg.words || "кадастр")
+                    .split(/[,;\n]/)[0]
+                    .trim();
             const encoded = encodeURIComponent(sampleWord || "кадастр");
             const groups: PlatformCategory[] = [
               "Автосбор",
@@ -814,9 +954,12 @@ export default function Home() {
                       <section className="panel block" key={groupName}>
                         <h2>Автоматический сбор ({list.length})</h2>
                         <p>
-                          Включите источники для поиска. Проверка загружает
-                          выдачу «кадастр» и сохраняет совпадения. Для ЕИС при
-                          включённом резерве сработает ГосПлан API.
+                          Включите источники для поиска. Кнопка «Проверить»
+                          загружает выдачу по слову «кадастр» для проверки
+                          доступности сайта. Для ЕИС при включённом резерве
+                          сработает ГосПлан API. Портал поставщиков работает в
+                          режиме по ключевым словам (открытый API без фильтра
+                          ОКПД2).
                         </p>
                         {list.map((p) => {
                           const l = logs.find((x) => x.source === p.name);
@@ -950,9 +1093,60 @@ export default function Home() {
                 <>
                   <h2>Профиль поиска</h2>
                   <p>
-                    Для расписания и ручного запуска без собственных фильтров.
-                    По умолчанию — кадастр, геодезия и изыскания по всей России.
+                    Для расписания и запуска по умолчанию. Выберите режим —
+                    точный поиск по кодам ОКПД2 или по ключевым словам.
                   </p>
+                  <div className="work-editor">
+                    <span className="work-label">Режим поиска по умолчанию</span>
+                    <div className="work-filter">
+                      <button
+                        type="button"
+                        className={
+                          "seg " + (draft.searchMode !== "keywords" ? "on" : "")
+                        }
+                        onClick={() => H({ ...draft, searchMode: "okpd2" })}
+                      >
+                        По ОКПД2
+                      </button>
+                      <button
+                        type="button"
+                        className={
+                          "seg " + (draft.searchMode === "keywords" ? "on" : "")
+                        }
+                        onClick={() => H({ ...draft, searchMode: "keywords" })}
+                      >
+                        По ключевым словам
+                      </button>
+                    </div>
+                  </div>
+                  <label>
+                    Коды ОКПД2 через запятую
+                    <input
+                      placeholder="Например: 71.12.35.110, 71.12.34.190"
+                      value={draft.okpd2}
+                      onChange={(e) => H({ ...draft, okpd2: e.target.value })}
+                    />
+                  </label>
+                  <div className="okpd-presets">
+                    {okpd2Presets.map((p) => {
+                      const activeCode = parseOkpd2(draft.okpd2).includes(
+                        p.code,
+                      );
+                      return (
+                        <button
+                          key={p.code}
+                          type="button"
+                          className={"seg " + (activeCode ? "on" : "")}
+                          title={p.label}
+                          onClick={() =>
+                            H({ ...draft, okpd2: toggleOkpd(draft.okpd2, p.code) })
+                          }
+                        >
+                          {p.code} · {p.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                   {["Регионы расписания", "Категории расписания"].map(
                     (n, i) => (
                       <button
@@ -967,7 +1161,8 @@ export default function Home() {
                     ),
                   )}
                   <label>
-                    Ключевые слова через запятую
+                    Ключевые слова через запятую (для режима «По ключевым
+                    словам»)
                     <input
                       placeholder="Например: межевание, кадастр"
                       value={draft.words}
@@ -1095,22 +1290,47 @@ export default function Home() {
                   </div>
                 </>
               )}
-              <button
-                className="primary"
-                disabled={!draft.time}
-                onClick={() => config(draft)}
-              >
-                <Save />
-                Сохранить
-              </button>
+              <div className="row actions-row">
+                <button
+                  className="primary"
+                  disabled={!draft.time}
+                  onClick={() => config(draft)}
+                >
+                  <Save />
+                  Сохранить
+                </button>
+                {view === 5 && (
+                  <div className="row">
+                    {confirmClear && (
+                      <button
+                        className="control"
+                        type="button"
+                        onClick={() => CC(false)}
+                      >
+                        Отмена
+                      </button>
+                    )}
+                    <button
+                      className={"control " + (confirmClear ? "danger" : "")}
+                      type="button"
+                      onClick={clearDatabase}
+                    >
+                      <Trash2 />
+                      {confirmClear
+                        ? "Подтвердить очистку"
+                        : "Очистить базу"}
+                    </button>
+                  </div>
+                )}
+              </div>
             </section>
           )}
           {view === 6 && (
             <section className="panel block">
               <h2>Быстрый старт</h2>
               <p>
-                Начальная база содержит реальные карточки РосТендера от{" "}
-                {stamp(snapshot.at)}. Проверьте сроки в первоисточнике.
+                База изначально пуста и заполняется только после первого запуска
+                поиска. Проверяйте сроки и условия в первоисточнике.
               </p>
               <h3>1. Выберите площадки</h3>
               <p>
@@ -1119,10 +1339,10 @@ export default function Home() {
               </p>
               <h3>2. Найдите закупки</h3>
               <p>
-                Строка и фильтры мгновенно отбирают записи в базе. Кнопка
-                «Запустить поиск» обновляет базу из сети. Вводите варианты через
-                запятую. Выбранные регионы, категории, слова и источники
-                заменяют соответствующие параметры профиля на один запуск.
+                Переключайте режим «По ОКПД2» (точнее для РосТендера, ЕИС и
+                ГосПлана) или «По ключевым словам» (подходит также для Портала
+                поставщиков). Локальная строка и фильтры мгновенно отбирают
+                записи в базе, а «Запустить поиск» обновляет её из сети.
               </p>
               <h3>3. Работайте с результатами</h3>
               <p>
@@ -1259,6 +1479,12 @@ export default function Home() {
                     inferRegion(detail.title) ||
                     "Регион не указан"}
                   {detail.law ? " · " + detail.law : ""}
+                  {detail.okpd2 && (
+                    <>
+                      <br />
+                      ОКПД2: {detail.okpd2}
+                    </>
+                  )}
                   <br />
                   Статус площадки:{" "}
                   <strong className={"status-text " + stageTone(detail.status)}>

@@ -1,9 +1,9 @@
 import "dotenv/config";
 import express from "express";
-import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  clearEntries,
   deleteState,
   ensureStore,
   readAllItems,
@@ -15,26 +15,19 @@ import {
 } from "./src/db/index.ts";
 import { collect } from "./src/collect.ts";
 import { automatic, defaults } from "./src/model.ts";
-import type { Item, Log, Settings } from "./src/model.ts";
+import type { Log, Settings } from "./src/model.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
 const isProd = process.env.NODE_ENV === "production";
 
-type Snapshot = {
-  at: string;
-  items: Item[];
-};
-
-const snapshot = JSON.parse(
-  readFileSync(path.join(__dirname, "src", "snapshot.json"), "utf8"),
-) as Snapshot;
-
 async function initStore() {
   await ensureStore();
-  if (!(await readState("seed", false))) {
-    await saveItems(snapshot.items);
-    await writeState("seed", true);
+  // Clean up legacy auto-seeded snapshot data only if the user never ran a real search
+  const wasSeeded = await readState<boolean>("seed", false);
+  const existingLogs = await readState<Log[]>("logs", []);
+  if (wasSeeded && (!Array.isArray(existingLogs) || !existingLogs.length)) {
+    await clearEntries();
   }
 }
 
@@ -75,7 +68,7 @@ async function main() {
             ? meta.workStatuses
             : {},
         logs: meta.logs ?? [],
-        at: meta.at ?? snapshot.at,
+        at: typeof meta.at === "string" ? meta.at : "",
         items: await readAllItems(),
       });
     } catch (err) {
@@ -99,15 +92,22 @@ async function main() {
         return;
       }
 
+      if (action === "clear") {
+        await clearEntries();
+        res.json({ ok: true });
+        return;
+      }
+
       if (action !== "run" && action !== "tick" && action !== "test") {
         res.status(400).end();
         return;
       }
 
+      const saved = await readState<Partial<Settings>>("settings", {});
       const s: Settings =
         action === "run" && value
-          ? value
-          : await readState<Settings>("settings", defaults);
+          ? { ...defaults, ...saved, ...value }
+          : { ...defaults, ...saved };
       const now = new Date();
       const day = now.toDateString();
 
@@ -139,7 +139,9 @@ async function main() {
           sources.map(async (source) => {
             const r = await collect(
               source,
-              action === "test" ? { ...defaults, words: "кадастр" } : s,
+              action === "test"
+                ? { ...defaults, searchMode: "keywords", words: "кадастр" }
+                : s,
             );
             await saveItems(r.items);
             total += r.items.length;
@@ -148,7 +150,7 @@ async function main() {
         );
 
         await writeState("logs", logs.slice(0, 300));
-        if (total) await writeState("at", new Date().toISOString());
+        if (sources.length) await writeState("at", new Date().toISOString());
 
         res.json({
           total,

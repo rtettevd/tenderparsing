@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import tls from "node:tls";
 import { parse, date } from "./parse.ts";
-import { defaults, sites, split, match, key } from "./model.ts";
+import { defaults, sites, split, match, key, parseOkpd2 } from "./model.ts";
 import type { Settings, Item, Log } from "./model.ts";
 import {
   inferRegion,
@@ -262,6 +262,17 @@ export function extractItemsFromJson(
           ? "44-ФЗ"
           : "";
     const status = scalarText(rawStatus, ["name", "title", "label", "text"]);
+    const rawOkpd2 = pick(obj, [
+      "okpd2",
+      "okpd2Code",
+      "okpd2_code",
+      "okpdCode",
+      "okpd",
+      "okpd2_codes",
+    ]);
+    const okpd2Val = Array.isArray(rawOkpd2)
+      ? parseOkpd2(rawOkpd2.map((v) => scalarText(v, ["code", "id", "name"])).join(", "))[0] || ""
+      : parseOkpd2(scalarText(rawOkpd2, ["code", "value", "name"]))[0] || "";
 
     const item: Item = {
       id,
@@ -274,6 +285,7 @@ export function extractItemsFromJson(
       end: safeDateStr(rawEnd),
       url,
       ...(status && status.length < 80 && !/^\d+$/.test(status) ? { status } : {}),
+      ...(okpd2Val ? { okpd2: okpd2Val } : {}),
     };
     out.set(key(item), item);
     return true;
@@ -625,6 +637,10 @@ export function fromGosplan(
       const title = String(x.object_info);
       const decodedRegion =
         regionNameFromCode(String(x.region || "")) || inferRegion(title);
+      const rawOkpd = x.okpd2 ?? x.okpd2_codes ?? x.okpd;
+      const okpd2 = Array.isArray(rawOkpd)
+        ? parseOkpd2(rawOkpd.map(String).join(", "))[0] || ""
+        : parseOkpd2(String(rawOkpd || ""))[0] || "";
       return {
         source: sourceName,
         id: regNum,
@@ -639,6 +655,7 @@ export function fromGosplan(
             ? `https://zakupki.gov.ru/epz/order/notice/notice223/common-info.html?regNumber=${regNum}`
             : `https://zakupki.gov.ru/epz/order/notice/ea20/view/common-info.html?regNumber=${regNum}`,
         ...(status ? { status } : {}),
+        ...(okpd2 ? { okpd2 } : {}),
       };
     });
 }
@@ -649,12 +666,15 @@ async function fetchGosplan(
   sourceName: string,
   law: "44-ФЗ" | "223-ФЗ" = "44-ФЗ",
   regCode = "",
+  okpd2Code = "",
 ): Promise<Item[]> {
   const api = process.env.GOSPLAN_API_KEY;
   const endpoint = law === "223-ФЗ" ? "fz223" : "fz44";
-  const q = encodeURIComponent(term);
   const regParam = regCode ? `&region=${encodeURIComponent(regCode)}` : "";
-  const url = `https://${api ? "v2" : "v2test"}.gosplan.info/${endpoint}/purchases?stage=1&limit=50&skip=${(page - 1) * 50}&object_info=${q}${regParam}`;
+  const queryParam = okpd2Code
+    ? `&okpd2=${encodeURIComponent(okpd2Code)}`
+    : `&object_info=${encodeURIComponent(term)}`;
+  const url = `https://${api ? "v2" : "v2test"}.gosplan.info/${endpoint}/purchases?stage=1&limit=50&skip=${(page - 1) * 50}${queryParam}${regParam}`;
   const headers: Record<string, string> = api ? { apikey: api } : {};
   try {
     const body = await get(url, headers);
@@ -673,25 +693,29 @@ export async function collect(
   source: string,
   s: Settings,
 ): Promise<{ items: Item[]; log: Log }> {
+  const okpdCodes = parseOkpd2(s.okpd2 || "");
+  const isOkpd = s.searchMode === "okpd2" && okpdCodes.length > 0;
   const words = split(s.words);
-  const explicit = words.length > 0;
-  const terms = explicit
-    ? words
-    : s.categories.length
-      ? s.categories.flatMap((c) => split(s.groups[c] || c))
-      : [
-          "кадастровые работы",
-          "геодезия",
-          "межевание",
-          "топографическая съемка",
-        ];
+  const explicit = !isOkpd && words.length > 0;
+  const terms = isOkpd
+    ? okpdCodes
+    : explicit
+      ? words
+      : s.categories.length
+        ? s.categories.flatMap((c) => split(s.groups[c] || c))
+        : [
+            "кадастровые работы",
+            "геодезия",
+            "межевание",
+            "топографическая съемка",
+          ];
   const items = new Map<string, Item>();
   let raw = 0;
   let failed = "";
   let done = 0;
   let usedFallback = false;
   let diagNote = "";
-  const queries = [...new Set(terms)].slice(0, 20);
+  const queries = [...new Set(terms)].slice(0, isOkpd ? 10 : 20);
   const base = "https://" + sites[source];
   const work: string[] = [];
 
@@ -699,7 +723,22 @@ export async function collect(
   const singleRegionCode = singleRegion ? regionCode(singleRegion) : "";
   const singleRegionHint = singleRegion ? regionSearchHint(singleRegion) : "";
 
+  if (isOkpd && source === "Портал поставщиков") {
+    return {
+      items: [],
+      log: {
+        source,
+        at: new Date().toISOString(),
+        count: 0,
+        ok: false,
+        message:
+          "Открытый API Портала поставщиков не фильтрует по ОКПД2 — переключите режим на «По ключевым словам»",
+      },
+    };
+  }
+
   if (
+    !isOkpd &&
     source === "РосТендер" &&
     !explicit &&
     !s.categories.length &&
@@ -712,24 +751,28 @@ export async function collect(
   }
   work.push(...(source === "Сбербанк-АСТ" ? [""] : queries));
 
-  const filterRows = (rows: Item[]) => {
-    for (const x of rows) {
+  const filterRows = (rows: Item[], queryCode = "") => {
+    for (const rawItem of rows) {
+      const x: Item =
+        queryCode && !rawItem.okpd2 ? { ...rawItem, okpd2: queryCode } : rawItem;
       if (match(x.title, s.exclude)) continue;
-      if (explicit && !match(x.title, s.words)) continue;
-      if (
-        s.categories.length &&
-        !s.categories.some((c) => match(x.title, s.groups[c] || c))
-      )
-        continue;
-      if (
-        !explicit &&
-        !s.categories.length &&
-        !match(
-          x.title,
-          Object.values(defaults.groups).slice(0, 3).join(","),
+      if (!isOkpd) {
+        if (explicit && !match(x.title, s.words)) continue;
+        if (
+          s.categories.length &&
+          !s.categories.some((c) => match(x.title, s.groups[c] || c))
         )
-      )
-        continue;
+          continue;
+        if (
+          !explicit &&
+          !s.categories.length &&
+          !match(
+            x.title,
+            Object.values(defaults.groups).slice(0, 3).join(","),
+          )
+        )
+          continue;
+      }
       if (
         s.regions.length &&
         !s.regions.some((a) =>
@@ -796,7 +839,7 @@ export async function collect(
             if (parsed.length) {
               raw += parsed.length;
               done++;
-              filterRows(parsed);
+              filterRows(parsed, isOkpd && batchTerms.length === 1 ? batchTerms[0] : "");
             } else {
               fallbackUrls.push(u);
             }
@@ -820,7 +863,7 @@ export async function collect(
           done += res.pagesVisited;
           if (res.note) diagNote = res.note;
           if (res.rows.length) httpError = null;
-          filterRows(res.rows);
+          filterRows(res.rows, isOkpd && batchTerms.length === 1 ? batchTerms[0] : "");
         } catch (browserErr) {
           if (!raw) throw browserErr || httpError;
           failed = classifyError(browserErr);
@@ -857,14 +900,18 @@ export async function collect(
               source,
               "44-ФЗ",
               singleRegionCode,
+              isOkpd ? term : "",
             );
           } else {
             const eisTerm =
+              !isOkpd &&
               singleRegionHint &&
               !term.toLowerCase().includes(singleRegionHint.toLowerCase().slice(0, 5))
                 ? `${term} ${singleRegionHint}`
                 : term;
+            // On Rostender, never append region text to an OKPD2 code (causes OR-matching noise)
             const rtExtQuery =
+              !isOkpd &&
               singleRegionHint &&
               !term.toLowerCase().includes(singleRegionHint.toLowerCase().slice(0, 5))
                 ? `${term} ${singleRegionHint}`
@@ -883,8 +930,9 @@ export async function collect(
                     : base;
 
             if (source === "Сбербанк-АСТ") {
-              const searchTerms =
-                explicit || s.categories.length
+              const searchTerms = isOkpd
+                ? queries.slice(0, 3)
+                : explicit || s.categories.length
                   ? queries.slice(0, 3)
                   : ["кадастр", "геодез"];
               const res = await browserBatch(source, SBERBANK_URLS, searchTerms, true);
@@ -920,6 +968,7 @@ export async function collect(
                     "ЕИС",
                     "44-ФЗ",
                     singleRegionCode,
+                    isOkpd ? term : "",
                   );
                   if (rows.length) {
                     usedFallback = true;
@@ -937,7 +986,7 @@ export async function collect(
 
           raw += rows.length;
           done++;
-          filterRows(rows);
+          filterRows(rows, isOkpd ? term : "");
           if (!rows.length || source === "Сбербанк-АСТ") break;
         }
       }
@@ -952,6 +1001,7 @@ export async function collect(
       : done
         ? `Карточки не найдены${diagNote ? ` (${diagNote})` : " — проверьте выдачу"}`
         : "",
+    isOkpd ? `ОКПД2: ${queries.slice(0, 3).join(", ")}` : "",
     usedFallback ? "резерв через ГосПлан API" : "",
     failed,
   ]

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { parse } from "../src/parse.ts";
-import { fromMos, fromGosplan, classifyError } from "../src/collect.ts";
-import { stageTone } from "../src/model.ts";
+import { fromMos, fromGosplan, classifyError, collect } from "../src/collect.ts";
+import { stageTone, defaults, parseOkpd2, matchOkpd2 } from "../src/model.ts";
 
 // 1. EIS fixture: tests date label pairing (Размещено / Обновлено / Окончание), status, 44-ФЗ & 223-ФЗ, fallback links
 const eisHtml = `
@@ -431,4 +431,75 @@ const b2bNbspRows = parse(b2bNbsp, "B2B-Center", "https://www.b2b-center.ru/mark
 assert.equal(b2bNbspRows.length, 1);
 assert.equal(b2bNbspRows[0].price, 1250000);
 
-console.log("ALL PARSER TESTS PASSED (10 sources + JSON interceptor + fallback + audit regressions)");
+// 11. OKPD2 helpers, extraction, and unsupported-source diagnostic
+assert.deepEqual(parseOkpd2("71.12.35.110, 71.12.34.190; 71.12.35.110"), [
+  "71.12.35.110",
+  "71.12.34.190",
+]);
+assert.equal(matchOkpd2("71.12.35.110", "71.12.3"), true);
+assert.equal(matchOkpd2("71.12.35.110", "71.12.35.110"), true);
+assert.equal(matchOkpd2("41.20.10.000", "71.12.3"), false);
+
+const eisOkpdHtml = `
+<div class="search-registry-entry-block">
+  <div class="registry-entry__header-top__title">44-ФЗ Электронный аукцион</div>
+  <div class="registry-entry__header-mid__number">
+    <a href="/epz/order/notice/ea20/view/common-info.html?regNumber=0167200003426008888">№ 0167200003426008888</a>
+  </div>
+  <div class="registry-entry__body-value">Оказание услуг по формированию земельных участков</div>
+  <div>ОКПД2: 71.12.35.110</div>
+  <div class="price-block__value">300 000 ₽</div>
+</div>
+`;
+const eisOkpdRows = parse(
+  eisOkpdHtml,
+  "ЕИС",
+  "https://zakupki.gov.ru/epz/order/extendedsearch/results.html",
+);
+assert.equal(eisOkpdRows.length, 1);
+assert.equal(eisOkpdRows[0].okpd2, "71.12.35.110");
+
+const gpOkpdRows = fromGosplan(
+  JSON.stringify([
+    {
+      purchase_number: "0167200003426008889",
+      object_info: "Услуги по формированию участков",
+      max_price: 250000,
+      region: "72",
+      okpd2: ["71.12.35.110"],
+      stage: 1,
+    },
+  ]),
+  "ЕИС",
+  "44-ФЗ",
+);
+assert.equal(gpOkpdRows[0].okpd2, "71.12.35.110");
+
+const jsonOkpdRows = extractItemsFromJson(
+  {
+    items: [
+      {
+        id: "32600088888",
+        title: "Работы по определению границ участка",
+        okpd2Code: "71.12.34.190",
+        price: 180000,
+        region: "Тюменская область",
+        url: "/procedures/32600088888",
+      },
+    ],
+  },
+  "ЭТП ГПБ",
+  "https://etpgpb.ru/procedures/",
+);
+assert.equal(jsonOkpdRows.length, 1);
+assert.equal(jsonOkpdRows[0].okpd2, "71.12.34.190");
+
+const mosOkpdRes = await collect("Портал поставщиков", {
+  ...defaults,
+  searchMode: "okpd2",
+  okpd2: "71.12.35.110",
+});
+assert.equal(mosOkpdRes.log.ok, false, "Portal Suppliers should report lack of OKPD2 filter");
+assert.match(mosOkpdRes.log.message, /ОКПД2/);
+
+console.log("ALL PARSER TESTS PASSED (10 sources + OKPD2 + JSON interceptor + fallback + audit regressions)");
